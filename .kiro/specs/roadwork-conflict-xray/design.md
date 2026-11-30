@@ -151,14 +151,24 @@ export async function callAi<T>(input: AiCallInput): Promise<AiCallResult<T>>;
 ### 2b. Local OCR Client (`src/lib/ai/ocr.ts`)
 
 ```typescript
-export interface OcrOutcome { text: string; confidencePct: number; durationMs: number; engine: string }
+export interface OcrOutcome {
+  /** Ready for the Stage 1 prompt: "[หน้า N]" marker before each page, Arabic numerals, blank pages dropped. */
+  text: string;
+  confidencePct: number;
+  durationMs: number;
+  engine: string;
+  pagesRead: number;
+  totalPages: number;
+}
 export async function tryLocalOpenThaiOcr(file: { mimeType: string; base64: string }): Promise<OcrOutcome | null>;
 ```
 
-- Calls `POST ${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8088`) with `{ fileBase64, mimeType, maxPages: 3 }` and an 8-second `AbortSignal.timeout`.
-- Returns `fullTextNormalizedDigits`, `avgConfidencePct`, `totalDurationMs`, and `engine` from the response.
+- Calls `POST ${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8080`) with `{ fileBase64, mimeType, maxPages: 3 }` and an 8-second `AbortSignal.timeout`.
+- Builds `text` from the response's `pages[].textNormalizedDigits`: pages with blank text are dropped, each remaining page gets a `[หน้า N]` marker, and the service's own page-separator string is not used. Reads `avgConfidencePct`, `totalDurationMs`, `engine`, `pagesProcessed` and `totalPagesInDocument` for the rest.
+- The Stage 1 trace message states the pages read out of the total when the document has more pages than were read.
+- The OCR confidence is recorded only. It does not decide the path; the existing 60% extraction-confidence guardrail in Stage 4 still applies to the AI's own extraction confidence.
 - Returns `null` on connection refused, timeout, non-OK status, invalid JSON, or empty text. It never throws, so Stage 1 can always fall back to multimodal input.
-- The service itself is the Python FastAPI app in `services/openthai-ocr/` (OpenThai 2.2, CPU-only ONNX, about 8 MB). It runs as a separate process (`--serve --port 8088`) and is not required for the app to work.
+- The service itself is the Python FastAPI app in `services/openthai-ocr/` (OpenThai 2.2, CPU-only ONNX, about 8 MB). It runs as a separate process (`--serve --port 8080`) and is not required for the app to work.
 
 ### 3. Orchestrator (`src/lib/ai/orchestrator.ts`)
 

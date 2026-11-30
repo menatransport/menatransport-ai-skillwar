@@ -25,7 +25,8 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
   - [ ] 1.4 Bring the OCR service into the repo at `services/openthai-ocr/`
     - Copy `openthai_ocr.py`, `requirements.txt`, `models/` (about 15 MB) and the README from `hackathon-prep-pack/openthai-ocr-service/`
     - Do not copy `.venv/`, `__pycache__/` or `.DS_Store`; add them to `.gitignore`
-    - Document in the README: `uv venv --python python3.11 .venv`, install requirements, then `.venv/bin/python openthai_ocr.py --serve --port 8088`
+    - Change the default `--port` in `openthai_ocr.py` from 8088 to 8080 to match `OCR_SERVICE_URL`
+    - Document in the README: `uv venv --python python3.11 .venv`, install requirements, then `.venv/bin/python openthai_ocr.py --serve --port 8080`
     - _Requirements: 5.6, 5.7_
 
 - [ ] 2. Reference loader
@@ -73,15 +74,16 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 12.1, 12.2, 5.10, 7.15_
 
   - [ ] 4.3 Implement local OCR client in `src/lib/ai/ocr.ts`
-    - `tryLocalOpenThaiOcr(file)` posts `{ fileBase64, mimeType, maxPages: 3 }` to `${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8088`) with an 8-second timeout
-    - Return `{ text, confidencePct, durationMs, engine }` from `fullTextNormalizedDigits`, `avgConfidencePct`, `totalDurationMs`, `engine`
+    - `tryLocalOpenThaiOcr(file)` posts `{ fileBase64, mimeType, maxPages: 3 }` to `${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8080`) with an 8-second timeout
+    - Build `text` from `pages[].textNormalizedDigits`: drop blank pages, put a `[หน้า N]` marker before each page, do not use the service's page-separator string
+    - Return `{ text, confidencePct, durationMs, engine, pagesRead, totalPages }` using `avgConfidencePct`, `totalDurationMs`, `engine`, `pagesProcessed`, `totalPagesInDocument`
     - Return `null` (never throw) on connection error, timeout, non-OK status, invalid JSON, or empty text
-    - Add `OCR_SERVICE_URL` to `.env.example`
-    - _Requirements: 5.6, 5.7, 5.8_
+    - Add `OCR_SERVICE_URL=http://127.0.0.1:8080` to `.env.example`
+    - _Requirements: 5.6, 5.7, 5.8, 5.10, 5.11_
 
   - [ ]* 4.4 Write unit tests for the OCR client
-    - Success returns text and confidence; refused connection, timeout, HTTP 500, invalid JSON and empty text all return `null`
-    - _Requirements: 5.6, 5.7_
+    - Success returns page-marked text, confidence, and page counts; blank pages are dropped; refused connection, timeout, HTTP 500, invalid JSON and empty text all return `null`
+    - _Requirements: 5.6, 5.7, 5.10_
 
   - [ ]* 4.2 Write unit tests for the AI client
     - Timeout triggers exactly one fallback retry (mocked clock and fetch)
