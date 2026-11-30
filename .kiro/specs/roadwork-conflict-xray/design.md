@@ -282,6 +282,145 @@ Backed by `data/runtime-cases.json`. On first access, if the file is missing, cr
 - `src/components/CommandView.tsx` — renders `RoadLocation`, color-coded `ConflictLevel` badge, conflict list table, savings breakdown, `PipelineTrace` panel, jurisdiction alert banner, clarification banner, and the Joint Trenching Order panel with "view letter" / "copy" buttons (clipboard write wrapped in try/catch with a Thai fallback message on failure).
 - `src/components/IntakeForm.tsx`, `src/components/StageTracker.tsx`, `src/components/OrderLetter.tsx` — supporting pieces split out of the two views above.
 
+### 9. UI Redesign: Command Map (Dev 3 only)
+
+Supersedes the *layout* of section 8. Behaviour already built in tasks 9.1–9.3 (API calls, type guards, error boundary, PDPA-safe display, accessibility bar) is kept and moved into the new layout. Visual source: `03-KIRO-UXUI-PROMPT-ออกแบบหน้าจอ-xray-map.md` section 2 (ui-design tokens, map look, component specs) and the prototype at `../ai-dlc-menatransport/bkk-roadwork-xray-map/` (look only; no code or case data is copied).
+
+**File fence:** `src/components/**`, `src/app/page.tsx`, `src/app/globals.css`, `src/app/layout.tsx` (fonts only). Reads, never edits, `src/types/contract.ts` and `src/data/reference/bkk-road-corridors.json`.
+
+#### 9.1 Prerequisite outside Dev 3 (PM approves, one commit)
+
+| Item | Source | Target |
+|---|---|---|
+| `maplibre-gl@^5`, `pmtiles@^4` | npm | `package.json` |
+| Basemap tiles (31.6 MB, Bangkok only, works offline) | prototype `web/public/tiles/bangkok.pmtiles` | `public/tiles/` |
+| Province outline, mask, 50 districts, district labels | prototype `web/public/data/bkk-outline.geojson`, `bkk-outline-mask.geojson`, `bkk-districts.geojson`, `bkk-district-labels.geojson` | `public/data/` |
+| Map style values (colours and road widths only) | prototype `web/src/lib/map-style.ts` | `docs/ui-reference/map-style.reference.ts` |
+
+`cases.geojson` and `web/src/lib/cases.ts` are never copied: they hold pre-written demo cases and AI text.
+
+#### 9.2 Contract mapping (the prompt file uses names the contract does not have)
+
+| Prompt name | Field actually used | Note |
+|---|---|---|
+| `UrgencyLevel` | `AnalysisResult.conflictLevel` | same 4 values |
+| `severityScore` | `conflictScore` | |
+| `confidenceScore` | `extractionConfidence` | |
+| `financialImpactTHB` | `savingsEstimateTHB` | |
+| `officialOrderDraft` | `jointTrenchingOrderText` | |
+| `conflictType` | derived per entry: `isWarrantyViolation`, `isDirectSpatialOverlap`, `bottleneckWarning`, `pttMarkingRequired`, `jurisdictionAlert` | Thai labels in `uiLabels.ts` |
+| `conflictingProjects` geometry | `conflicts[].otherProjectId` → `existingAndPlannedWorks[].kmStart/kmEnd` in the corridor JSON → interpolated on `landmarksKm` lat/lng | static reference, not AI output |
+| case line on map | corridor polyline of `roadLocation.canonicalRoadId` | the contract has no km range for the new plan |
+| `extraRequirementResult` | `result.extensions` | shown as key/value only when present |
+| `reducedLaneClosureDays`, `aiReasoningBullets`, `startMonth/endMonth`, `PATCH /api/cases/[id]` status buttons | **none** | not shown. Needs a contract change by Dev 1/Dev 2 first (see 9.8) |
+
+A case whose `canonicalRoadId` is null or not in the corridor file appears in the CaseStrip and DetailCard but draws nothing on the map, with the note "ไม่มีแนวถนนอ้างอิงบนแผนที่".
+
+#### 9.3 Component tree and state
+
+```
+page.tsx  (state: view, run status, trace, error, notRelevant, activeCaseId, cases[], filters)
+├─ Navbar                      logo + title, view tabs (segmented), road/soi/district search
+├─ IntakeView                  view 1
+│  ├─ IntakeForm (restyled)    dropzone + "วางข้อความ" tab + demo samples (no district field: AnalyzeRequestBody has none)
+│  ├─ StageTracker (restyled)  vertical 4-stage stepper, pulse on the running stage only
+│  ├─ ResultCard               level badge, score, confidence, road/soi/side, savings, "ดูบนแผนที่"
+│  └─ NoticeBox                error (yellow, retry) / not relevant (neutral)
+└─ CommandView                 view 2, h-dvh, no page scroll
+   ├─ BangkokRoadMap           next/dynamic ssr:false; MapLibre + PMTiles; case lines + pill markers
+   │  └─ CityIntro             one-shot 3.4 s intro, aria-hidden, unmounts on animationend
+   ├─ KpiBar                   4 tiles, top-centre
+   ├─ LeftColumn (28rem)       Toolbar (filter, dashboard, new document) + DetailCard
+   ├─ SideSwitcher             right edge: text size 14/16/18, CVD palette, voice read-out
+   ├─ ZoomControl              bottom-right, above attribution
+   ├─ CaseStrip                bottom, horizontal scroll, inline urgency legend
+   └─ Dialog                   FilterDialog, OrderLetterDialog (modal ≥820px, bottom sheet <820px)
+```
+
+Case data loading in `page.tsx`: `GET /api/cases` gives `CaseSummary[]` (no road, score or savings), so the page then fetches `GET /api/cases/[id]` for each case, at most 4 in parallel, and keeps `CaseRecord[]`. A case that fails to load shows as a grey "โหลดเคสไม่สำเร็จ" card with a retry button; the others still render. After a successful `POST /api/analyze` the new record is added directly without refetching.
+
+Derived values (all computed from loaded records, nothing stored): CaseStrip order = `conflictScore` desc, then `createdAt` desc. KPI = total cases, `CRITICAL` count, sum of `savingsEstimateTHB` (shown in ล้านบาท to 2 decimals), `NEEDS_CLARIFICATION` count.
+
+#### 9.4 Wireframes
+
+Desktop ≥820px (Command view):
+```
+┌─ Navbar ─────────────────────────────────────────────────────────────────────┐
+│ [■] เอกซเรย์ถนน กทม.        [ยื่นตรวจแผนขุด | ศูนย์บัญชาการ]   [ค้นหา ถนน/ซอย/เขต] │
+├──────────────────────────────────────────────────────────────────────────────┤
+│16┌Toolbar──────────────┐16  ┌KPI: เคสทั้งหมด│วิกฤต│งบประหยัดได้│ขอข้อมูลเพิ่ม┐       │
+│  │ตัวกรอง (2) │ ▦ │ ⇪   │    └──────────────────────────────────────────┘ ┌─┐ │
+│  └─────────────────────┘                                                │ก│ │
+│  ┌DetailCard───────────┐            MAP (MapLibre, full bleed)           │ก│ │
+│  │ ● วิกฤต  AI 82%   ✕ │                                                 │ก│ │
+│  │ ถนนพระรามที่ 9        │         ━━━ case line (level colour)            │◐│ │
+│  │ ซอย 7–13 · ซอยเลขคี่  │         ─── other project (agency colour)        │🔊│ │
+│  │ ⌖ เขตห้วยขวาง          │           (●1 ถ.พระราม 9)  pill marker         └─┘ │
+│  │ คะแนน 82 · 1.2 ล้านบาท│                                                 ┌─┐ │
+│  │ รายการทับซ้อน …       │                                                 │+│ │
+│  │ ▸ ข้อมูลที่ AI สกัด     │                                                 │−│ │
+│  │[ร่างหนังสือสั่งยุบรวม][คัดลอก]│                                           └─┘ │
+│  └─────────────────────┘  ┌CaseStrip: รายการที่ AI พบ · 6   ●วิกฤต ●สูง ●ปกติ ●ขอข้อมูล┐│
+│                           │[card][card][card][card] → (scroll, no scrollbar)│76 │
+│                           └─────────────────────────────────────────────────┘ © │
+└──────────────────────────────────────────────────────────────────────────────┘
+All floating panels sit 16px from the map edge and 16px from each other.
+```
+
+Desktop Intake view:
+```
+┌─ Navbar ───────────────────────────────────────────────────────┐
+│  ┌ Card (radius 18) ──────────────┐  ┌ Card ─────────────────┐ │
+│  │ [ไฟล์ PDF/รูป | วางข้อความ]      │  │ AI 4 ด่าน               │ │
+│  │ ┌╌╌ dropzone (dashed 2px) ╌╌┐  │  │ ① สกัดพิกัด   ✓ 2,310 ms │ │
+│  │ ╎   ลากไฟล์มาวาง หรือกดเลือก   ╎  │  │ ② ค้นข้อมูลอ้างอิง ◌ กำลังทำ│ │
+│  │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘  │  │ ③ วิเคราะห์จุดชน  · รอคิว  │ │
+│  │ ตัวอย่างเอกสาร: [1] [2] [3]      │  │ ④ ตรวจความถูกต้อง · รอคิว  │ │
+│  │                                │  ├───────────────────────┤ │
+│  │                 [ส่งตรวจ 4 ด่าน]  │  │ ResultCard / Notice    │ │
+│  └────────────────────────────────┘  └───────────────────────┘ │
+│  เคสที่วิเคราะห์แล้ว (list, newest first)                           │
+└────────────────────────────────────────────────────────────────┘
+```
+
+Mobile <820px: Navbar wraps (tabs full width, one "ก ▾" popover replaces SideSwitcher); Command view = map 420px tall, then KPI 2×2, DetailCard, CaseStrip as a vertical list; dialogs become bottom sheets; page scrolls normally.
+
+#### 9.5 Map behaviour (from ui-design "หน้าตาแผนที่", values unchanged)
+
+- Style: "road atlas" values from `map-style.reference.ts`; Thai road labels; glyphs from `protomaps.github.io/basemaps-assets` (the only online dependency; if glyphs fail, labels are missing but the map still renders).
+- Outside Bangkok: mask `#E7EAEE` at 0.85. Province edge in 3 layers (glow `#C9D6EE`, white, line `#5B6B8C`). District edges dashed `#A8A3B8` [3,2]; labels `#6B6880` at zoom 9.5–15.5.
+- Options: `renderWorldCopies:false`, rotation and pitch off, own attribution "© OpenStreetMap contributors · Protomaps", minZoom 9.5, maxZoom 18, first view `fitBounds(BKK_BOUNDS)`.
+- `setPadding` matches the panels that cover the map (left = left column right edge + 24, top = under KPI + 12, bottom = above CaseStrip + 12, right 84). `maxBounds` is recomputed on `moveend`/`resize` only: BKK_BOUNDS grown by (padding + 280px) × degrees-per-pixel at the current zoom (`k = 360 / (512 × 2^zoom)`).
+- Selecting a case: `setMaxBounds(null)`, `fitBounds(case bbox, { padding: 40, maxZoom: 15, duration: 700 })`, then restore on `moveend`. Use a `ready` flag from the `load` event.
+- Case line: two layers (white casing w+4, colour w); selected w=12 opacity 1, others w=8 opacity 0.75. Conflicting projects: 4px line in agency colour, PTT dashed. Clicking a line or marker selects the case.
+- Pill marker: `maplibregl.Marker` with a 30px pill (18px number circle in level colour + short road name); selected = ink background, white text.
+- If MapLibre fails to initialise (WebGL off, tiles missing), the map area shows a neutral notice and the panels keep working.
+
+#### 9.6 Visual tokens
+
+Already in `globals.css` (ground, stage, card, panel, hover, ink, line, 4 level colours, CVD palette). Added in this redesign:
+- Agency colours: BMA groups `#334155`, MWA `#2F6FED`, MEA `#D97706`, TELECOM `#8B5CF6`, MRTA `#0F766E`, PTT `#B91C1C` (dashed), HIGHWAYS_GROUP `#64748B`. Map lines also use the CVD palette when it is on.
+- Desktop root font size = chosen size × 0.9 (14→12.6px, 16→14.4px, 18→16.2px); mobile 100%. No CSS `zoom` (it breaks MapLibre hit-testing).
+- Panel shadows: toolbar `0 4px 16px rgb(17 24 39/.08)`, DetailCard `0 10px 32px rgb(17 24 39/.12)`. Radius: buttons 10, toolbar 14, cards 18.
+- Motion 200–250 ms; CityIntro keyframes as specified; all motion off under `prefers-reduced-motion`.
+
+#### 9.7 Screen states
+
+| State | Where | Shown as |
+|---|---|---|
+| No cases yet | Command | Map stays; CaseStrip slot shows "ยังไม่มีเคส" + button to Intake; KPI tiles show "–" |
+| Loading cases | Command | KPI and CaseStrip skeletons; map renders immediately |
+| Running analysis | Intake | Stepper pulses the current stage only; no result text until the response arrives |
+| `ApiErrorResponse` | Intake | Yellow box with `message` + the partial `pipelineTrace` + "ลองใหม่" button |
+| Not relevant | Intake | Neutral box with `notRelevantMessage`; stages 2–4 shown as skipped |
+| Wrong file type / >10 MB | Intake | Inline Thai message under the dropzone, no request sent |
+| `NEEDS_CLARIFICATION` | ResultCard, DetailCard | Yellow badge, `clarificationRequestText`, no order button; action "ขอผังกิโลเมตร/จุดสังเกตเพิ่ม" copies the request text |
+| Render crash | both | Existing `ResultViewBoundary` / `error.tsx`, never a blank page or stack trace |
+
+#### 9.8 Not in this redesign (needs Dev 1/Dev 2 contract or API change first)
+
+Approve / hold buttons (`PATCH /api/cases/[id]` does not exist), lane-closure-days KPI, AI reasoning bullets, project timeline bars (`projectPeriod` is not in `AnalysisResult`), and an EN language toggle (Thai-only per Requirement 15). The DetailCard leaves room for them so they can be added without a layout change.
+
 ## Data Models
 
 Reference data on disk (read-only, `src/data/reference/`):
@@ -584,6 +723,15 @@ src/
     StageTracker.tsx
     CommandView.tsx
     OrderLetter.tsx
+    AccessibilityBar.tsx      (logic reused by SideSwitcher)
+    uiLabels.ts
+    shell/       Navbar.tsx, SideSwitcher.tsx, Dialog.tsx
+    intake/      IntakeView.tsx, ResultCard.tsx, NoticeBox.tsx
+    command/     KpiBar.tsx, Toolbar.tsx, DetailCard.tsx, CaseStrip.tsx, FilterDialog.tsx, ZoomControl.tsx
+    map/         BangkokRoadMap.tsx, mapStyle.ts, caseGeometry.ts, CityIntro.tsx
+public/
+  tiles/bangkok.pmtiles       (prerequisite 9.1)
+  data/*.geojson              (prerequisite 9.1)
 data/
   runtime-cases.json
 ```

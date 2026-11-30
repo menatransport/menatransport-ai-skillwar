@@ -1,26 +1,303 @@
 @import "tailwindcss";
 
+/*
+ * Design tokens: BKK Roadwork X-Ray, "quiet command room".
+ * Green-grey ground, white cards, colour reserved for conflict severity.
+ * Source: 03-KIRO-UXUI-PROMPT section 2 (ui-design tokens).
+ *
+ * Components use these through the Tailwind theme below, e.g. bg-ground,
+ * text-ink, text-ink-3, border-line, bg-critical-bg text-critical-fg.
+ * AccessibilityBar switches palette and text size at runtime through
+ * data attributes on <html>: data-palette="cvd", data-text-size="14|16|18".
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --ground: #eef0ec;
+  --stage: #e9ebe6;
+  --card: #ffffff;
+  --panel: #f7f8f5;
+  --hover: #f1f2ee;
+  --ink: #111827;
+  --ink-2: #374151;
+  --ink-3: #5f6672; /* >= 4.5:1 on both --card and --ground */
+  --line: #e3e5e0;
+  --line-strong: #cfd3cb;
+  --focus: #2f6fed;
+
+  /* Conflict levels, standard palette (red / orange / green / yellow) */
+  --critical: #e0431a;
+  --critical-bg: #fdede7;
+  --critical-fg: #9a2a0a;
+  --high: #f08c00;
+  --high-bg: #fff3e0;
+  --high-fg: #8a4b00;
+  --normal: #1f8a4c;
+  --normal-bg: #e7f5ec;
+  --normal-fg: #14532d;
+  --clarify: #ca8a04;
+  --clarify-bg: #fef9c3;
+  --clarify-fg: #713f12;
+
+  /* Agency colours (legend, existing-project lines). PTT is drawn dashed on the map. */
+  --agency-bma: #334155;
+  --agency-mwa: #2f6fed;
+  --agency-mea: #d97706;
+  --agency-telecom: #8b5cf6;
+  --agency-mrta: #0f766e;
+  --agency-ptt: #b91c1c;
+  --agency-highways: #64748b;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* Colour-blind palette. Built on the blue-yellow axis that red-green colour blindness keeps,
+   with a clear lightness step between every level (navy < orange ~ cyan < yellow), so the
+   levels still separate when hue is lost:
+     CRITICAL  deep orange  (warm, mid)      HIGH  bright yellow (warm, light)
+     NORMAL    navy blue    (cool, dark)     NEEDS_CLARIFICATION  cyan (cool, mid-light)
+   Avoided on purpose: red+green, blue+purple, yellow+light green, grey next to green or pink.
+   Every level also carries its Thai label, never colour alone. */
+html[data-palette="cvd"] {
+  --critical: #d55e00;
+  --critical-bg: #fde4d2;
+  --critical-fg: #7a2e00;
+  --high: #f0b400;
+  --high-bg: #fff3c4;
+  --high-fg: #5c4300;
+  --normal: #1f4e9c;
+  --normal-bg: #e1eaf8;
+  --normal-fg: #13315f;
+  --clarify: #0098b8;
+  --clarify-bg: #d9f2f8;
+  --clarify-fg: #004a5c;
+
+  /* Agencies: Okabe-Ito set, no blue next to purple */
+  --agency-bma: #1f2937;
+  --agency-mwa: #0072b2;
+  --agency-mea: #e69f00;
+  --agency-telecom: #cc0099;
+  --agency-mrta: #009e73;
+  --agency-ptt: #d55e00;
+  --agency-highways: #56b4e9;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* Text size switch: every size in the UI is rem-based.
+   Desktop (>= 820px) renders at 90% of the chosen size (14 -> 12.6px, 16 -> 14.4px, 18 -> 16.2px).
+   CSS zoom is never used because it breaks MapLibre hit-testing. */
+html[data-text-size="14"] {
+  font-size: 87.5%;
+}
+html[data-text-size="18"] {
+  font-size: 112.5%;
+}
+@media (min-width: 820px) {
+  html {
+    font-size: 90%;
+  }
+  html[data-text-size="14"] {
+    font-size: 78.75%;
+  }
+  html[data-text-size="18"] {
+    font-size: 101.25%;
   }
 }
 
+@theme {
+  --breakpoint-desk: 820px;
+}
+
+@theme inline {
+  --color-ground: var(--ground);
+  --color-stage: var(--stage);
+  --color-card: var(--card);
+  --color-panel: var(--panel);
+  --color-hover: var(--hover);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-focus: var(--focus);
+
+  --color-critical: var(--critical);
+  --color-critical-bg: var(--critical-bg);
+  --color-critical-fg: var(--critical-fg);
+  --color-high: var(--high);
+  --color-high-bg: var(--high-bg);
+  --color-high-fg: var(--high-fg);
+  --color-normal: var(--normal);
+  --color-normal-bg: var(--normal-bg);
+  --color-normal-fg: var(--normal-fg);
+  --color-clarify: var(--clarify);
+  --color-clarify-bg: var(--clarify-bg);
+  --color-clarify-fg: var(--clarify-fg);
+
+  --color-agency-bma: var(--agency-bma);
+  --color-agency-mwa: var(--agency-mwa);
+  --color-agency-mea: var(--agency-mea);
+  --color-agency-telecom: var(--agency-telecom);
+  --color-agency-mrta: var(--agency-mrta);
+  --color-agency-ptt: var(--agency-ptt);
+  --color-agency-highways: var(--agency-highways);
+
+  /* Floating panels only: toolbar/switcher, then cards and dialogs */
+  --shadow-float: 0 4px 16px rgb(17 24 39 / 0.08);
+  --shadow-lift: 0 10px 32px rgb(17 24 39 / 0.12);
+
+  --font-sans: var(--font-plex-thai), ui-sans-serif, system-ui, sans-serif;
+  /* Plex Mono has no Thai glyphs; Thai units inside numbers fall back to Plex Sans Thai */
+  --font-mono: var(--font-plex-mono), var(--font-plex-thai), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-letter: var(--font-sarabun), var(--font-plex-thai), serif;
+}
+
+html {
+  color-scheme: light;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  caret-color: var(--ink);
+}
+
+::selection {
+  background: #d7e3fb;
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Running pipeline stage: a soft ring that tells "waiting", never a result */
+@keyframes stage-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(17 24 39 / 0.28);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 9px rgb(17 24 39 / 0);
+  }
+}
+.stage-pulse {
+  animation: stage-pulse 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Map case markers (maplibregl.Marker element; MapLibre positions it with transform, so no transform here) */
+.map-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: 600 12.5px/1 var(--font-sans);
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgb(17 24 39 / 0.14);
+  cursor: pointer;
+  transition: background-color 200ms, color 200ms, box-shadow 200ms;
+}
+.map-pill:hover {
+  box-shadow: 0 4px 14px rgb(17 24 39 / 0.2);
+}
+.map-pill.is-selected {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.map-pill-num {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font: 600 11px/1 var(--font-mono);
+}
+.maplibregl-canvas:focus-visible {
+  outline-offset: -3px;
+}
+
+/* City intro over the map: plays once (~3.4 s), then unmounts on animationend */
+.city-intro {
+  animation: city-out 0.9s cubic-bezier(0.4, 0, 0.2, 1) 2.5s forwards;
+}
+.city-intro-veil {
+  background: rgb(238 240 236 / 0.55);
+  backdrop-filter: blur(3px) saturate(0.8);
+  animation: city-fade 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.city-intro-glow {
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.9), rgb(255 255 255 / 0));
+  animation: city-fade 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.city-intro-eyebrow {
+  animation: city-track 1.1s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
+}
+.city-intro-title {
+  text-shadow: 0 2px 18px rgb(255 255 255 / 0.9);
+  animation: city-rise 1s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+}
+.city-intro-rule {
+  background: linear-gradient(90deg, transparent, rgb(30 58 95 / 0.55), transparent);
+  animation: city-draw 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.55s both;
+}
+.city-intro-sub {
+  animation: city-fade 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.75s both;
+}
+@keyframes city-fade {
+  from { opacity: 0; }
+}
+@keyframes city-track {
+  from { opacity: 0; letter-spacing: 0.9em; }
+}
+@keyframes city-rise {
+  from { opacity: 0; transform: translateY(14px); filter: blur(8px); }
+}
+@keyframes city-draw {
+  from { transform: scaleX(0); }
+}
+@keyframes city-out {
+  to { opacity: 0; transform: scale(1.04); filter: blur(4px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .city-intro {
+    animation: city-out-still 0.6s ease 1.6s forwards !important;
+  }
+  .city-intro-veil,
+  .city-intro-glow,
+  .city-intro-eyebrow,
+  .city-intro-title,
+  .city-intro-rule,
+  .city-intro-sub {
+    animation: none !important;
+  }
+}
+@keyframes city-out-still {
+  to { opacity: 0; }
+}
+
+/* Native <dialog>: soft backdrop, bottom sheet below 820px */
+dialog.app-dialog::backdrop {
+  background: rgb(17 24 39 / 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

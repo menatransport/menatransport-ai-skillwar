@@ -23,7 +23,12 @@ from typing import Any
 
 # ป้องกันกรณีเครื่องผู้ใช้มีตัวแปร PYTHONPATH ของ Python คนละเวอร์ชันปนเข้ามา
 _py_ver_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
-sys.path = [p for p in sys.path if ("site-packages" not in p) or (_py_ver_tag in p)]
+# Windows venv ใช้ .venv\Lib\site-packages (ไม่มีเลขเวอร์ชันใน path) จึงต้องเก็บ path ที่อยู่ใต้ sys.prefix ไว้ด้วย
+_own_prefix = str(Path(sys.prefix).resolve()).lower()
+sys.path = [
+    p for p in sys.path
+    if ("site-packages" not in p) or (_py_ver_tag in p) or str(Path(p).resolve()).lower().startswith(_own_prefix)
+]
 
 import numpy as np
 import pypdfium2 as pdfium

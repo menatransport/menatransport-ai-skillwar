@@ -11,7 +11,10 @@
     "ocr": "cd services/openthai-ocr && .venv/bin/python openthai_ocr.py --serve --port 8080"
   },
   "dependencies": {
+    "lucide-react": "^1.84.0",
+    "maplibre-gl": "^5.24.1",
     "next": "16.4.6",
+    "pmtiles": "^4.5.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

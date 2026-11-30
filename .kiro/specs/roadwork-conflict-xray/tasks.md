@@ -195,19 +195,19 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - **Validates: Requirements 12.4, 13.6, 16.1, 16.2**
 
 - [ ] 9. User interface
-  - [ ] 9.1 Build Intake components
+  - [x] 9.1 Build Intake components
     - `src/components/IntakeForm.tsx`: textarea, file input (PDF/PNG/JPEG/WebP, 10 MB limit), three demo-sample buttons that only fill the textarea (samples in a local constants file from `demo-test-inputs-planA.md`), empty and invalid-file Thai messages, raw text preview unchanged, submit disabled while running
     - `src/components/StageTracker.tsx`: four stages with waiting/running/completed/failed/skipped status
     - All labels in Thai
     - Keep the typed text and selected file after an error and show a retry button
     - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 3.1, 3.2, 3.5, 15.1, 15.3, 16.5_
 
-  - [ ] 9.2 Build Command View components
+  - [x] 9.2 Build Command View components
     - `src/components/CommandView.tsx`: Road_Location with Thai side/direction labels, color-coded level badge with score and Thai label (red/orange/green/yellow), conflict list, warranty violation highlight, savings with inputs, Pipeline_Trace panel, jurisdiction alert, clarification banner
     - `src/components/OrderLetter.tsx`: open-in-view letter, copy button with Thai confirmation and Thai manual-copy fallback on clipboard failure
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 10.1, 10.2, 10.3, 10.4, 10.5, 15.1, 15.2_
 
-  - [ ] 9.3 Wire `src/app/page.tsx`
+  - [x] 9.3 Wire `src/app/page.tsx`
     - Submit to `/api/analyze`, show stage tracker with optimistic running state then final trace, navigate to Command View on success, show Thai error and stay usable on failure
     - When the result has `isRelevant: false`, stay on the Intake View and show a Thai alert with `notRelevantMessage` and the final stage statuses (stages 2-4 skipped)
     - Show a Thai status indicator from `GET /api/health` (OCR ready or unavailable, AI configured or not)
@@ -243,7 +243,59 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Store no expected or precomputed result for any of them
     - _Requirements: 16.7_
 
-- [ ] 11. Final checkpoint - Ensure all tests pass
+- [ ] 11. UI redesign: Command Map (Dev 3 only, design section 9)
+  - Edit only `src/components/**`, `src/app/page.tsx`, `src/app/globals.css`, `src/app/layout.tsx` (fonts). No hardcoded cases, scores, or AI text; with no data, show the empty state
+  - Do one sub-task at a time and check it in the browser at 1920×1080 and 390px before starting the next
+
+  - [x] 11.0 Prerequisite (PM, outside the Dev 3 fence)
+    - Add `maplibre-gl@^5` and `pmtiles@^4` to `package.json`, run `npm install`
+    - Copy `bangkok.pmtiles` to `public/tiles/` and the 4 geojson files to `public/data/` (design 9.1); never copy `cases.geojson` or `cases.ts`
+    - Copy the prototype `map-style.ts` to `docs/ui-reference/map-style.reference.ts`
+    - Tasks 11.3 and 11.4 are blocked until this is done; 11.1 and 11.2 are not
+    - _Requirements: 9.1_
+
+  - [x] 11.1 App shell, tokens, and side switcher
+    - Add agency colours, panel shadows, desktop 90% root size, and CityIntro keyframes to `globals.css`
+    - `shell/Navbar.tsx`: logo, title "เอกซเรย์ถนน กทม.", tagline, segmented view tabs, search box
+    - `shell/SideSwitcher.tsx`: vertical capsule on the right (text size 14/16/18, colour-blind palette, voice read-out) reusing `AccessibilityBar` logic; mobile popover "ก ▾"
+    - `shell/Dialog.tsx`: native `<dialog>`, centred modal ≥820px, bottom sheet <820px, focus trap and Esc
+    - _Requirements: 15.1, 15.2_
+
+  - [x] 11.2 Intake view restyle
+    - `intake/IntakeView.tsx`: two white cards (dropzone + paste-text tab + demo samples | stepper + result); stacked on mobile
+    - Restyle `StageTracker`: numbered vertical stepper, status icon and Thai label, `durationMs` in mono, pulse on the running stage only
+    - `intake/ResultCard.tsx`: level badge + `conflictScore` (first focus), `savingsEstimateTHB` (second), confidence, road/soi/side, conflict list, "ดูบนแผนที่" button that opens the Command view with this case selected
+    - `intake/NoticeBox.tsx`: error with retry, not-relevant notice; keep the existing saved-cases list
+    - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.1, 3.1, 3.2, 3.5, 12.5, 15.3_
+
+  - [ ] 11.3 Bangkok map component
+    - `map/BangkokRoadMap.tsx` loaded with `next/dynamic` and `ssr:false`; MapLibre + PMTiles protocol; style built in `map/mapStyle.ts` from the reference values
+    - Mask, 3-layer province outline, dashed district edges and labels, dynamic `setPadding`/`maxBounds`, zoom control bottom-right, attribution
+    - `map/caseGeometry.ts`: case line from the corridor polyline, conflicting-project segments from `otherProjectId` km ranges in the corridor JSON
+    - Case lines (2 layers), pill markers, click to select, fly to the selected case; neutral notice if the map cannot start
+    - `map/CityIntro.tsx`: one-shot intro, reduced-motion variant
+    - _Requirements: 9.1, 9.2, 9.4_
+
+  - [ ] 11.4 Command view panels and data loading
+    - In `page.tsx`: load `GET /api/cases`, then each `GET /api/cases/[id]` (max 4 in parallel), per-case failure card with retry; add new results without refetch
+    - `command/KpiBar.tsx` (total, CRITICAL, savings in ล้านบาท, NEEDS_CLARIFICATION), `command/Toolbar.tsx`, `command/FilterDialog.tsx` (level + agency group)
+    - `command/CaseStrip.tsx`: sorted by score, inline legend, selected card outlined, hidden scrollbar
+    - `command/DetailCard.tsx`: level header, road/soi/side/district, score and savings in mono, conflict entries with warranty/PTT/jurisdiction flags, extracted-fields `<details>`, `extensions` key/value block, sticky action bar opening the order letter dialog (reuse `OrderLetter`)
+    - Rewrite `CommandView.tsx` to lay these over the map with 16px gaps and no page scroll on desktop
+    - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 10.1, 10.2, 10.3, 10.4, 13.3_
+
+  - [ ] 11.5 Screen states
+    - Implement every row of design table 9.7: empty, loading skeletons, API error with partial trace and retry, not relevant, wrong file, NEEDS_CLARIFICATION without an order button, map failure fallback
+    - Keep `ResultViewBoundary` and `error.tsx` around both views
+    - _Requirements: 1.4, 8.9, 9.8, 12.3, 12.5_
+
+  - [ ] 11.6 Responsive, accessibility, and stage check
+    - Desktop ≥820px: `h-dvh`, no page scroll, `scrollWidth` equals the viewport; mobile <820px: map 420px, panels stacked
+    - Keyboard: tabs, CaseStrip cards, map markers, dialogs all reachable with visible focus; every colour paired with a Thai label or icon; AA contrast in both palettes
+    - Check at 1920×1080 with text size 18 that nothing overflows; `grep -ri "mock\|fixture\|sample" src/components` finds no AI results
+    - _Requirements: 15.1, 15.2_
+
+- [ ] 12. Final checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
@@ -269,7 +321,12 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     { "id": 7, "tasks": ["8.3", "9.3"] },
     { "id": 8, "tasks": ["9.4", "9.5"] },
     { "id": 9, "tasks": ["10.1", "10.2", "10.3"] },
-    { "id": 10, "tasks": ["11"] }
+    { "id": 10, "tasks": ["11.0", "11.1"] },
+    { "id": 11, "tasks": ["11.2", "11.3"] },
+    { "id": 12, "tasks": ["11.4"] },
+    { "id": 13, "tasks": ["11.5"] },
+    { "id": 14, "tasks": ["11.6"] },
+    { "id": 15, "tasks": ["12"] }
   ]
 }
 ```
