@@ -235,6 +235,17 @@ export interface CaseListResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Service health (GET /api/health)
+// ---------------------------------------------------------------------------
+
+/** Names only. Never put credential values in this response. */
+export interface HealthResponse {
+  ocr: { status: "ready" | "unavailable"; latencyMs?: number };
+  ai: { provider: string; configured: boolean; missingEnvVars: string[] };
+  referenceFiles: { missing: string[] };
+}
+
+// ---------------------------------------------------------------------------
 // Shared limits
 // ---------------------------------------------------------------------------
 
