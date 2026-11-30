@@ -145,8 +145,20 @@ export async function callAi<T>(input: AiCallInput): Promise<AiCallResult<T>>;
 
 - Reads `AI_PROVIDER` (`bedrock` default | `gemini` | `openai` | `anthropic`), model name, fast-fallback model name, and credentials from `process.env` only.
 - Applies a 15-second timeout per call (`AbortController`); on timeout or failure, retries once against the fast-fallback model; if that also fails, returns `{ ok: false, errorMessageTh }`.
-- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.7 and 7.15.
+- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.10 and 7.15.
 - If a required env var for the selected provider is missing, returns a configuration error naming the missing variable in Thai, without ever including the credential value in the message or logs.
+
+### 2b. Local OCR Client (`src/lib/ai/ocr.ts`)
+
+```typescript
+export interface OcrOutcome { text: string; confidencePct: number; durationMs: number; engine: string }
+export async function tryLocalOpenThaiOcr(file: { mimeType: string; base64: string }): Promise<OcrOutcome | null>;
+```
+
+- Calls `POST ${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8088`) with `{ fileBase64, mimeType, maxPages: 3 }` and an 8-second `AbortSignal.timeout`.
+- Returns `fullTextNormalizedDigits`, `avgConfidencePct`, `totalDurationMs`, and `engine` from the response.
+- Returns `null` on connection refused, timeout, non-OK status, invalid JSON, or empty text. It never throws, so Stage 1 can always fall back to multimodal input.
+- The service itself is the Python FastAPI app in `services/openthai-ocr/` (OpenThai 2.2, CPU-only ONNX, about 8 MB). It runs as a separate process (`--serve --port 8088`) and is not required for the app to work.
 
 ### 3. Orchestrator (`src/lib/ai/orchestrator.ts`)
 
@@ -156,7 +168,7 @@ export async function runPipeline(input: { text?: string; file?: { mimeType: str
 ```
 
 Sequence, each step timed and pushed onto `pipelineTrace`:
-1. **`extractAndNormalizePlan`** — converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, calls `callAi<Stage1Result>`. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
+1. **`extractAndNormalizePlan`** — for an image or PDF, first calls `tryLocalOpenThaiOcr` (`src/lib/ai/ocr.ts`, section 2b) and, when it returns non-empty text, uses that text as the Plan_Document text; otherwise it falls back to sending the file as `media` to `callAi`. Converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, calls `callAi<Stage1Result>` exactly once on either path. The trace message records the path used and, for OCR, its duration and average confidence. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
 2. **`retrieveCorridorAndProjects`** — pure function calling `Reference_Loader` (no AI). Looks up `canonicalRoadId` in `bkk-road-corridors.json`; if absent, returns `landmarksChainKm: []` (never fabricated). Loads and filters the warranty CSV and district CSV by road + district. Any file read failure is caught, the file name pushed into `missingReferenceFiles`, and an empty array substituted.
 3. **`analyzeConflictAndSynthesizeOrder`** — calls `callAi<Stage3Result>` with Stage 1 output, Stage 2 output, and the scoring rules from `domain-rules.md` serialized into the prompt. Same failure handling as Stage 1.
 4. **`applyPostProcessGuardrails`** — pure deterministic function (see `guardrails.ts` below); never calls `callAi`.
@@ -292,17 +304,17 @@ For any successful Stage 1 AI response, the returned `Stage1Result` SHALL includ
 
 **Validates: Requirements 5.3, 5.4**
 
-### Property 9: Multimodal payload for file input
+### Property 9: OCR first, multimodal fallback for file input
 
-For any Plan_Document submitted as an image or PDF file, the payload passed to `callAi` in Stage 1 SHALL include a `media` entry with the file's content, and SHALL NOT rely on a text-only prompt.
+For any Plan_Document submitted as an image or PDF file, if the OCR client returns non-empty text, the payload passed to `callAi` in Stage 1 SHALL contain that text and no `media` entry; if the OCR client returns `null`, the payload SHALL include a `media` entry with the file's content. In both cases `callAi` SHALL be invoked exactly once in Stage 1 and the stage SHALL NOT fail because of the OCR client.
 
-**Validates: Requirements 5.6**
+**Validates: Requirements 5.6, 5.7, 5.8, 5.9**
 
 ### Property 10: Malformed AI output fails its stage safely
 
 For any AI response that does not validate against the expected stage's JSON schema, the owning stage (`extractAndNormalizePlan` or `analyzeConflictAndSynthesizeOrder`) SHALL be recorded with status `failed` and a Thai error message, and the Orchestrator SHALL NOT throw an unhandled exception.
 
-**Validates: Requirements 5.7, 7.15**
+**Validates: Requirements 5.10, 7.15**
 
 ### Property 11: Corridor lookup never fabricates landmarks
 

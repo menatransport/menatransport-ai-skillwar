@@ -17,6 +17,7 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 - **Stage_3_Analyzer**: The `analyzeConflictAndSynthesizeOrder` stage (AI call #2).
 - **Stage_4_Guardrail**: The `applyPostProcessGuardrails` stage (validation and safety).
 - **AI_Client**: The provider adapter in `src/lib/ai/client.ts`.
+- **OCR_Service**: The local OpenThai 2.2 CPU OCR HTTP service (`POST /ocr`, default `http://127.0.0.1:8088`) that reads Thai text from PDF and image files. It is optional at run time.
 - **Reference_Loader**: The module that reads static reference files from `src/data/reference/`.
 - **Reference_Data**: Static files in `src/data/reference/`: the warranty-road CSV, the district registered-road CSV, `bkk-50-districts.json`, and `bkk-road-corridors.json`.
 - **Case_Store**: The persistence module in `src/lib/db/` that saves analyzed cases to `data/runtime-cases.json`.
@@ -94,8 +95,11 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 3. THE Stage_1_Extractor SHALL return `isRelevant`, the Road_Location, the Extraction_Confidence, the project agency, the project period, and the budget.
 4. THE Stage_1_Extractor SHALL map the project agency to one of the seven agency groups defined in `domain-rules.md` section 1.
 5. IF `isRelevant` is false, THEN THE Orchestrator SHALL stop the pipeline, mark Stages 2 to 4 as skipped, and return a polite Thai message stating that the document is not a construction or utility plan.
-6. WHERE the Plan_Document is an image or PDF, THE Stage_1_Extractor SHALL pass the file to the AI_Client as multimodal input.
-7. IF the AI_Client returns output that does not match the Stage 1 schema, THEN THE Stage_1_Extractor SHALL report a failed stage with a Thai error message.
+6. WHERE the Plan_Document is an image or PDF, THE Stage_1_Extractor SHALL first send the file to the OCR_Service and, when the OCR_Service returns non-empty text, SHALL pass that text (with Thai numerals converted to Arabic numerals) to the AI_Client instead of the file.
+7. IF the OCR_Service is unreachable, does not answer within 8 seconds, returns an error, or returns empty text, THEN THE Stage_1_Extractor SHALL pass the file to the AI_Client as multimodal input and SHALL NOT fail the stage because of the OCR_Service.
+8. WHEN Stage 1 processes an image or PDF, THE Stage_1_Extractor SHALL record in the Pipeline_Trace message which path was used (OCR_Service or multimodal fallback) and, for the OCR_Service path, the OCR duration and average confidence.
+9. THE Stage_1_Extractor SHALL invoke the AI_Client exactly once regardless of which path was used.
+10. IF the AI_Client returns output that does not match the Stage 1 schema, THEN THE Stage_1_Extractor SHALL report a failed stage with a Thai error message.
 
 ### Requirement 6: Stage 2 Deterministic Retrieval
 

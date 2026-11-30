@@ -22,6 +22,12 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Place the warranty CSV, district CSV, and `bkk-50-districts.json` in the same folder if available in the workspace
     - _Requirements: 6.8, 6.9_
 
+  - [ ] 1.4 Bring the OCR service into the repo at `services/openthai-ocr/`
+    - Copy `openthai_ocr.py`, `requirements.txt`, `models/` (about 15 MB) and the README from `hackathon-prep-pack/openthai-ocr-service/`
+    - Do not copy `.venv/`, `__pycache__/` or `.DS_Store`; add them to `.gitignore`
+    - Document in the README: `uv venv --python python3.11 .venv`, install requirements, then `.venv/bin/python openthai_ocr.py --serve --port 8088`
+    - _Requirements: 5.6, 5.7_
+
 - [ ] 2. Reference loader
   - [ ] 2.1 Implement `src/lib/reference/loader.ts`
     - Implement `loadCorridor`, `loadWarrantyRoads`, `loadDistrictRoads`, `loadRepairCosts` (650 / 1,200 / 150,000)
@@ -64,13 +70,24 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Implement `callAi` with provider selection from env (bedrock default, gemini, openai, anthropic), text and PDF/image input
     - 15-second timeout via `AbortController`, one retry on fast-fallback model, JSON schema validation of output
     - Thai configuration error naming a missing env var without exposing credentials
-    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 12.1, 12.2, 5.7, 7.15_
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 12.1, 12.2, 5.10, 7.15_
+
+  - [ ] 4.3 Implement local OCR client in `src/lib/ai/ocr.ts`
+    - `tryLocalOpenThaiOcr(file)` posts `{ fileBase64, mimeType, maxPages: 3 }` to `${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8088`) with an 8-second timeout
+    - Return `{ text, confidencePct, durationMs, engine }` from `fullTextNormalizedDigits`, `avgConfidencePct`, `totalDurationMs`, `engine`
+    - Return `null` (never throw) on connection error, timeout, non-OK status, invalid JSON, or empty text
+    - Add `OCR_SERVICE_URL` to `.env.example`
+    - _Requirements: 5.6, 5.7, 5.8_
+
+  - [ ]* 4.4 Write unit tests for the OCR client
+    - Success returns text and confidence; refused connection, timeout, HTTP 500, invalid JSON and empty text all return `null`
+    - _Requirements: 5.6, 5.7_
 
   - [ ]* 4.2 Write unit tests for the AI client
     - Timeout triggers exactly one fallback retry (mocked clock and fetch)
     - Missing env var gives Thai error naming the variable, no credential value
     - Schema mismatch returns `ok: false`
-    - _Requirements: 11.5, 12.1, 12.2, 5.7_
+    - _Requirements: 11.5, 12.1, 12.2, 5.10_
 
 - [ ] 5. Orchestrator and conflict helpers
   - [ ] 5.1 Implement deterministic conflict helpers in `src/lib/ai/conflictMath.ts`
@@ -92,14 +109,14 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
 
   - [ ] 5.3 Implement `src/lib/ai/orchestrator.ts`
     - `runPipeline` running the four stages in order, timing each and appending a `PipelineTraceRecord`
-    - Stage 1: Thai-to-Arabic numeral conversion on a local copy, road alias prompt from `domain-rules.md`, multimodal media for files, one `callAi` call
+    - Stage 1: Thai-to-Arabic numeral conversion on a local copy, road alias prompt from `domain-rules.md`, for files try `tryLocalOpenThaiOcr` first and use its text, otherwise fall back to multimodal media, record the path (and OCR duration and confidence) in the trace message, one `callAi` call on either path
     - Stage 2: loader calls, record missing files in trace message, no AI
     - Stage 3: one `callAi` call with Stage 1/2 output, rules, and helper facts; Joint Trenching Order omitted for NORMAL
     - Stage 4: `applyGuardrails`, no AI
     - Non-relevant document: skip stages 2-4 and return Thai not-relevant message
     - Failed stage: stop, return Thai message and full trace; no hardcoded fallback results
     - Provide a hook for extra post-processing steps without changing the four stages
-    - _Requirements: 4.1, 4.2, 4.4, 3.3, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 6.4, 7.1, 7.13, 7.14, 7.15, 12.3, 12.6, 14.3_
+    - _Requirements: 4.1, 4.2, 4.4, 3.3, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 5.10, 6.4, 7.1, 7.13, 7.14, 7.15, 12.3, 12.6, 14.3_
 
   - [ ]* 5.4 Write property test for numeral normalization
     - **Property 1: Thai numeral normalization preserves non-numeral content**
@@ -113,11 +130,11 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
 
   - [ ]* 5.6 Write property tests for AI interaction
     - **Property 8: Stage 1 output shape and agency grouping**
-    - **Property 9: Multimodal payload for file input**
+    - **Property 9: OCR first, multimodal fallback for file input**
     - **Property 10: Malformed AI output fails its stage safely**
     - **Property 23: Joint Trenching Order presence correlates with conflict level**
     - **Property 30: Retry exhaustion fails the stage without crashing**
-    - **Validates: Requirements 5.3, 5.4, 5.6, 5.7, 7.13, 7.14, 7.15, 8.10, 12.3**
+    - **Validates: Requirements 5.3, 5.4, 5.6, 5.7, 5.8, 5.9, 5.10, 7.13, 7.14, 7.15, 8.10, 12.3**
 
 - [ ] 6. Case store
   - [ ] 6.1 Implement `src/lib/db/caseStore.ts`
@@ -199,9 +216,9 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
 {
   "waves": [
     { "id": 0, "tasks": ["1.1"] },
-    { "id": 1, "tasks": ["1.2", "1.3"] },
-    { "id": 2, "tasks": ["2.1", "3.1", "4.1", "5.1"] },
-    { "id": 3, "tasks": ["2.2", "2.3", "3.2", "3.3", "3.4", "4.2", "5.2", "5.3", "6.1"] },
+    { "id": 1, "tasks": ["1.2", "1.3", "1.4"] },
+    { "id": 2, "tasks": ["2.1", "3.1", "4.1", "4.3", "5.1"] },
+    { "id": 3, "tasks": ["2.2", "2.3", "3.2", "3.3", "3.4", "4.2", "4.4", "5.2", "5.3", "6.1"] },
     { "id": 4, "tasks": ["5.4", "5.5", "5.6", "6.2", "6.3"] },
     { "id": 5, "tasks": ["7"] },
     { "id": 6, "tasks": ["8.1", "8.2", "9.1", "9.2"] },
