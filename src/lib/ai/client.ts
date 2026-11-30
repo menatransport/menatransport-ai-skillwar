@@ -127,7 +127,7 @@ const geminiProvider: ProviderFn = async (request) => {
   const apiKey = request.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new AiConfigError("ยังไม่ได้ตั้งค่า GEMINI_API_KEY ในไฟล์ .env.local");
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1beta" } });
   const response = await ai.models.generateContent({
     model: request.model,
     contents: [
