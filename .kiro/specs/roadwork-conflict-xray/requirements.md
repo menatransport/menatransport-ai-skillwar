@@ -98,9 +98,9 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 6. WHERE the Plan_Document is an image or PDF, THE Stage_1_Extractor SHALL first send the file to the OCR_Service and, when the OCR_Service returns non-empty text, SHALL pass that text (with Thai numerals converted to Arabic numerals) to the AI_Client instead of the file.
 7. IF the OCR_Service is unreachable, does not answer within 8 seconds, returns an error, or returns empty text, THEN THE Stage_1_Extractor SHALL pass the file to the AI_Client as multimodal input and SHALL NOT fail the stage because of the OCR_Service.
 8. WHEN Stage 1 processes an image or PDF, THE Stage_1_Extractor SHALL record in the Pipeline_Trace message which path was used (OCR_Service or multimodal fallback) and, for the OCR_Service path, the OCR duration, average confidence, and the number of pages read out of the total pages in the document.
+9. THE Stage_1_Extractor SHALL invoke the AI_Client exactly once regardless of which path was used.
 10. WHEN the OCR_Service path is used, THE Stage_1_Extractor SHALL pass the AI_Client the OCR text organized by page with a page marker before each page, with Thai numerals converted to Arabic numerals and no page-separator noise from the OCR_Service.
 11. WHEN the OCR_Service read fewer pages than the document contains, THE Stage_1_Extractor SHALL state that fact in the Pipeline_Trace message.
-9. THE Stage_1_Extractor SHALL invoke the AI_Client exactly once regardless of which path was used.
 12. IF the AI_Client returns output that does not match the Stage 1 schema, THEN THE Stage_1_Extractor SHALL report a failed stage with a Thai error message.
 
 ### Requirement 6: Stage 2 Deterministic Retrieval
