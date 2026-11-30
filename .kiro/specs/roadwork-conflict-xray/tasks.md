@@ -6,23 +6,23 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
 
 ## Tasks
 
-- [ ] 1. Project setup and shared contracts
+- [x] 1. Project setup and shared contracts
   - [x] 1.1 Create contract types in `src/types/contract.ts`
     - Define all types and interfaces from the design (ConflictLevel, StageName, AgencyGroup, RoadLocation, Stage1Result, Stage2Result, Stage3Result, PipelineTraceRecord, AnalysisResult with optional `extensions`, AnalyzeApiResponse, ApiErrorResponse, CaseRecord)
     - _Requirements: 4.3, 14.2_
 
-  - [ ] 1.2 Set up test tooling and environment config
+  - [x] 1.2 Set up test tooling and environment config
     - Add `vitest`, `fast-check`, and React testing dependencies; add a `test` script using `vitest --run`
     - Add `.env.example` listing `AI_PROVIDER`, model names, fallback model name, and credentials variables
     - Ensure `.gitignore` excludes `.env.local`
     - _Requirements: 11.4, 11.6_
 
-  - [ ] 1.3 Copy reference data into `src/data/reference/`
+  - [x] 1.3 Copy reference data into `src/data/reference/`
     - Copy `bkk-road-corridors.json` from `plan-A-roadwork-conflict/reference-data/`
     - Place the warranty CSV, district CSV, and `bkk-50-districts.json` in the same folder if available in the workspace
     - _Requirements: 6.8, 6.9_
 
-  - [ ] 1.4 Bring the OCR service into the repo at `services/openthai-ocr/`
+  - [x] 1.4 Bring the OCR service into the repo at `services/openthai-ocr/`
     - Copy `openthai_ocr.py`, `requirements.txt`, `models/` (about 15 MB) and the README from `hackathon-prep-pack/openthai-ocr-service/`
     - Do not copy `.venv/`, `__pycache__/` or `.DS_Store`; add them to `.gitignore`
     - Change the default `--port` in `openthai_ocr.py` from 8088 to 8080 to match `OCR_SERVICE_URL`
@@ -238,7 +238,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Start OCR on port 8080, `npm run build` then `npm run start` on port 3000, `npm run preflight`, warm-up run of each sample and demo file, mobile hotspot as network backup
     - _Requirements: 16.6_
 
-  - [ ] 10.3 Add demo files to `demo-files/`
+  - [x] 10.3 Add demo files to `demo-files/`
     - Copy from `hackathon-prep-pack/downloaded-official-data/demo-stage-ready-files/`: `test-case1-warranty-clash-donmueang.pdf`, `test-case2-joint-trench-rama9-odd-side.pdf`, `test-case3-opposite-side-rama9-even-side.pdf`, `test-case4-irrelevant-coffee-cup.png` (about 110 KB in total)
     - Store no expected or precomputed result for any of them
     - _Requirements: 16.7_
