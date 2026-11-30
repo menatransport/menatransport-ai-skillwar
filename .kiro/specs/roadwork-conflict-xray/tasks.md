@@ -1,0 +1,213 @@
+# Implementation Plan: BKK Roadwork & Utility Conflict X-Ray
+
+## Overview
+
+Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching the existing workspace. The plan builds bottom-up: shared contract types, reference data and loader, guardrails, AI client, orchestrator, case store, API routes, then the two UI views, and finally wiring. Property tests use `fast-check` with `vitest`. Test sub-tasks are optional (`*`).
+
+## Tasks
+
+- [ ] 1. Project setup and shared contracts
+  - [ ] 1.1 Create contract types in `src/types/contract.ts`
+    - Define all types and interfaces from the design (ConflictLevel, StageName, AgencyGroup, RoadLocation, Stage1Result, Stage2Result, Stage3Result, PipelineTraceRecord, AnalysisResult with optional `extensions`, AnalyzeApiResponse, ApiErrorResponse, CaseRecord)
+    - _Requirements: 4.3, 14.2_
+
+  - [ ] 1.2 Set up test tooling and environment config
+    - Add `vitest`, `fast-check`, and React testing dependencies; add a `test` script using `vitest --run`
+    - Add `.env.example` listing `AI_PROVIDER`, model names, fallback model name, and credentials variables
+    - Ensure `.gitignore` excludes `.env.local`
+    - _Requirements: 11.4, 11.6_
+
+  - [ ] 1.3 Copy reference data into `src/data/reference/`
+    - Copy `bkk-road-corridors.json` from `plan-A-roadwork-conflict/reference-data/`
+    - Place the warranty CSV, district CSV, and `bkk-50-districts.json` in the same folder if available in the workspace
+    - _Requirements: 6.8, 6.9_
+
+- [ ] 2. Reference loader
+  - [ ] 2.1 Implement `src/lib/reference/loader.ts`
+    - Implement `loadCorridor`, `loadWarrantyRoads`, `loadDistrictRoads`, `loadRepairCosts` (650 / 1,200 / 150,000)
+    - Wrap all file I/O in try/catch, return empty results on failure, never fabricate landmarks
+    - _Requirements: 6.1, 6.2, 6.3, 6.5, 6.6, 6.7, 6.9_
+
+  - [ ]* 2.2 Write property tests for the loader
+    - **Property 11: Corridor lookup never fabricates landmarks**
+    - **Property 12: Warranty/district record retrieval is filtered correctly**
+    - **Property 13: Missing reference file degrades gracefully**
+    - **Validates: Requirements 6.1, 6.2, 6.5, 6.6**
+
+  - [ ]* 2.3 Write unit tests for the loader
+    - Repair cost constants, CSV row parsing into typed fields
+    - _Requirements: 6.3, 6.7_
+
+- [ ] 3. Guardrails and PDPA masking
+  - [ ] 3.1 Implement `src/lib/ai/guardrails.ts`
+    - Implement `maskPdpa` (Thai mobile and 13-digit national ID, idempotent)
+    - Implement `applyGuardrails`: clamp score, floor savings, record corrections in trace, confidence/location override to NEEDS_CLARIFICATION, band-to-level enforcement, drop order text for NEEDS_CLARIFICATION and NORMAL, add Thai clarification request, mask all string fields
+    - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 7.14, 10.5_
+
+  - [ ]* 3.2 Write property tests for score, savings, and level band
+    - **Property 24: Guardrail score and savings invariants**
+    - **Property 25: Guardrail clamping records corrections**
+    - **Property 26: Conflict level matches score band**
+    - **Validates: Requirements 8.1, 8.2, 8.3, 8.4**
+
+  - [ ]* 3.3 Write property test for PDPA masking
+    - **Property 27: PDPA masking is applied everywhere and idempotently**
+    - **Validates: Requirements 8.5, 8.6, 10.5, 13.8**
+
+  - [ ]* 3.4 Write property tests for clarification handling
+    - **Property 28: Low confidence or missing location forces clarification**
+    - **Property 29: Clarification state removes suspension and adds request text**
+    - **Validates: Requirements 8.7, 8.8, 8.9, 8.10**
+
+- [ ] 4. AI client adapter
+  - [ ] 4.1 Implement `src/lib/ai/client.ts`
+    - Implement `callAi` with provider selection from env (bedrock default, gemini, openai, anthropic), text and PDF/image input
+    - 15-second timeout via `AbortController`, one retry on fast-fallback model, JSON schema validation of output
+    - Thai configuration error naming a missing env var without exposing credentials
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 12.1, 12.2, 5.7, 7.15_
+
+  - [ ]* 4.2 Write unit tests for the AI client
+    - Timeout triggers exactly one fallback retry (mocked clock and fetch)
+    - Missing env var gives Thai error naming the variable, no credential value
+    - Schema mismatch returns `ok: false`
+    - _Requirements: 11.5, 12.1, 12.2, 5.7_
+
+- [ ] 5. Orchestrator and conflict helpers
+  - [ ] 5.1 Implement deterministic conflict helpers in `src/lib/ai/conflictMath.ts`
+    - Functions for overlap meters, Direct_Spatial_Overlap classification, opposite-side bottleneck flag, time-gap severity, warranty/jurisdiction/PTT/MRTA escalation, and savings formula
+    - Used to precompute facts for the Stage 3 prompt and to cross-check Stage 3 output
+    - _Requirements: 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.12_
+
+  - [ ]* 5.2 Write property tests for conflict helpers
+    - **Property 14: Overlap length is computed correctly**
+    - **Property 15: Direct spatial overlap classification**
+    - **Property 16: Opposite-side bottleneck warning**
+    - **Property 17: Warranty violation forces CRITICAL**
+    - **Property 18: Time-gap-based severity classification**
+    - **Property 19: Cross-jurisdiction roads escalate severity**
+    - **Property 20: High-risk utility overlaps force CRITICAL**
+    - **Property 21: No-overlap projects classify as NORMAL**
+    - **Property 22: Savings estimate formula**
+    - **Validates: Requirements 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.12**
+
+  - [ ] 5.3 Implement `src/lib/ai/orchestrator.ts`
+    - `runPipeline` running the four stages in order, timing each and appending a `PipelineTraceRecord`
+    - Stage 1: Thai-to-Arabic numeral conversion on a local copy, road alias prompt from `domain-rules.md`, multimodal media for files, one `callAi` call
+    - Stage 2: loader calls, record missing files in trace message, no AI
+    - Stage 3: one `callAi` call with Stage 1/2 output, rules, and helper facts; Joint Trenching Order omitted for NORMAL
+    - Stage 4: `applyGuardrails`, no AI
+    - Non-relevant document: skip stages 2-4 and return Thai not-relevant message
+    - Failed stage: stop, return Thai message and full trace; no hardcoded fallback results
+    - Provide a hook for extra post-processing steps without changing the four stages
+    - _Requirements: 4.1, 4.2, 4.4, 3.3, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 6.4, 7.1, 7.13, 7.14, 7.15, 12.3, 12.6, 14.3_
+
+  - [ ]* 5.4 Write property test for numeral normalization
+    - **Property 1: Thai numeral normalization preserves non-numeral content**
+    - **Validates: Requirements 5.1**
+
+  - [ ]* 5.5 Write property tests for pipeline structure
+    - **Property 5: Pipeline trace completeness and stage ordering**
+    - **Property 6: AI call count per stage is fixed**
+    - **Property 7: Non-relevant documents skip stages 2-4**
+    - **Validates: Requirements 3.3, 4.1, 4.2, 4.4, 5.5, 6.4**
+
+  - [ ]* 5.6 Write property tests for AI interaction
+    - **Property 8: Stage 1 output shape and agency grouping**
+    - **Property 9: Multimodal payload for file input**
+    - **Property 10: Malformed AI output fails its stage safely**
+    - **Property 23: Joint Trenching Order presence correlates with conflict level**
+    - **Property 30: Retry exhaustion fails the stage without crashing**
+    - **Validates: Requirements 5.3, 5.4, 5.6, 5.7, 7.13, 7.14, 7.15, 8.10, 12.3**
+
+- [ ] 6. Case store
+  - [ ] 6.1 Implement `src/lib/db/caseStore.ts`
+    - `saveCase` (masks plan text with `maskPdpa`), `listCases`, `getCase` backed by `data/runtime-cases.json`
+    - Create file with `[]` if missing; on invalid JSON return empty list with Thai warning and leave file untouched
+    - _Requirements: 13.1, 13.2, 13.4, 13.5, 13.6, 13.7, 13.8_
+
+  - [ ]* 6.2 Write property tests for the case store
+    - **Property 32: Case save/read round trip**
+    - **Property 33: Case listing and lookup consistency**
+    - **Validates: Requirements 13.1, 13.2, 13.6**
+
+  - [ ]* 6.3 Write unit tests for the case store
+    - Missing file created with `[]`; corrupt JSON returns `[]` and file is not deleted
+    - _Requirements: 13.4, 13.5_
+
+- [ ] 7. Checkpoint - Ensure all tests pass
+  - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 8. API routes
+  - [ ] 8.1 Implement `POST /api/analyze` in `src/app/api/analyze/route.ts`
+    - Validate body size (10 MB) and MIME type with Thai errors, call `runPipeline`, call `saveCase`, return `AnalyzeApiResponse`
+    - Catch all errors and return `{ errorCode, message }` without stack traces
+    - _Requirements: 1.2, 1.4, 12.3, 12.4, 13.1_
+
+  - [ ] 8.2 Implement cases routes
+    - `src/app/api/cases/route.ts` for listing and `src/app/api/cases/[id]/route.ts` for one case with Thai 404 JSON
+    - _Requirements: 13.2, 13.6, 12.4_
+
+  - [ ]* 8.3 Write tests for API routes
+    - **Property 31: Unhandled API errors never leak stack traces**
+    - **Property 34: Unknown case id yields a Thai not-found response**
+    - **Validates: Requirements 12.4, 13.6**
+
+- [ ] 9. User interface
+  - [ ] 9.1 Build Intake components
+    - `src/components/IntakeForm.tsx`: textarea, file input (PDF/PNG/JPEG/WebP, 10 MB limit), three demo-sample buttons that only fill the textarea (samples in a local constants file from `demo-test-inputs-planA.md`), empty and invalid-file Thai messages, raw text preview unchanged, submit disabled while running
+    - `src/components/StageTracker.tsx`: four stages with waiting/running/completed/failed/skipped status
+    - All labels in Thai
+    - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 3.1, 3.2, 3.5, 15.1, 15.3_
+
+  - [ ] 9.2 Build Command View components
+    - `src/components/CommandView.tsx`: Road_Location with Thai side/direction labels, color-coded level badge with score and Thai label (red/orange/green/yellow), conflict list, warranty violation highlight, savings with inputs, Pipeline_Trace panel, jurisdiction alert, clarification banner
+    - `src/components/OrderLetter.tsx`: open-in-view letter, copy button with Thai confirmation and Thai manual-copy fallback on clipboard failure
+    - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 10.1, 10.2, 10.3, 10.4, 10.5, 15.1, 15.2_
+
+  - [ ] 9.3 Wire `src/app/page.tsx`
+    - Submit to `/api/analyze`, show stage tracker with optimistic running state then final trace, navigate to Command View on success, show Thai error and stay usable on failure
+    - Allow reopening saved cases via `/api/cases` and `/api/cases/[id]`
+    - _Requirements: 1.2, 3.3, 3.4, 12.5, 13.3_
+
+  - [ ]* 9.4 Write property tests for Intake behavior
+    - **Property 2: Submission gating on document presence**
+    - **Property 3: File constraint validation**
+    - **Property 4: Demo sample selection never triggers analysis**
+    - **Property 35: Plan preview numerals remain unchanged**
+    - **Validates: Requirements 1.2, 1.3, 1.4, 2.2, 2.4, 15.3**
+
+  - [ ]* 9.5 Write unit tests for UI components
+    - Intake renders textarea, file selector, three demo buttons
+    - Command View shows jurisdiction alert and clarification banner
+    - Clipboard failure shows Thai fallback message
+    - _Requirements: 1.1, 2.1, 9.7, 9.8, 10.4_
+
+- [ ] 10. Final checkpoint - Ensure all tests pass
+  - Ensure all tests pass, ask the user if questions arise.
+
+## Notes
+
+- Tasks marked with `*` are optional and can be skipped for a faster MVP
+- Each task references specific requirements for traceability
+- Property tests validate universal correctness properties; unit tests cover examples and edge cases
+- Task 5.1 adds a small helper module not named in the design so that Properties 14-22 are testable without live AI calls
+- Requirement 14.1 (on-site requirement from `product.md`) is intentionally out of scope
+
+## Task Dependency Graph
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1.1"] },
+    { "id": 1, "tasks": ["1.2", "1.3"] },
+    { "id": 2, "tasks": ["2.1", "3.1", "4.1", "5.1"] },
+    { "id": 3, "tasks": ["2.2", "2.3", "3.2", "3.3", "3.4", "4.2", "5.2", "5.3", "6.1"] },
+    { "id": 4, "tasks": ["5.4", "5.5", "5.6", "6.2", "6.3"] },
+    { "id": 5, "tasks": ["7"] },
+    { "id": 6, "tasks": ["8.1", "8.2", "9.1", "9.2"] },
+    { "id": 7, "tasks": ["8.3", "9.3"] },
+    { "id": 8, "tasks": ["9.4", "9.5"] },
+    { "id": 9, "tasks": ["10"] }
+  ]
+}
+```

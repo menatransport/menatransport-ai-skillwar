@@ -1,0 +1,508 @@
+# Design Document
+
+## Overview
+
+BKK Roadwork & Utility Conflict X-Ray is a local-only Next.js (App Router) + TypeScript + Tailwind CSS web MVP. A user submits a roadwork/utility plan (text, PDF, or image) on the **Intake View**. The `/api/analyze` route runs a strict four-stage `Orchestrator` pipeline — two AI calls (Stage 1 extraction, Stage 3 analysis) and two deterministic code stages (Stage 2 retrieval, Stage 4 guardrails) — and returns a typed `AnalysisResult` plus a `PipelineTrace`. The result is rendered on the **Command View**, including conflict severity, savings estimate, and a Thai Joint Trenching Order draft. Completed cases are persisted to a local JSON file store and can be reopened via `/api/cases`.
+
+The design keeps strict module boundaries matching `tech.md`'s file ownership split (AI/orchestrator, data/db, UI), uses one shared contract-types file as the single source of truth, and enforces a strict no-fabricated-data policy: every AI-derived field in the output must trace back to an actual AI_Client call or deterministic computation recorded in the `PipelineTrace`.
+
+## Architecture
+
+```
+┌─────────────────┐        POST /api/analyze        ┌─────────────────────────┐
+│   Intake View    │ ───────────────────────────────▶│   Orchestrator           │
+│ (src/app/page)   │                                  │ src/lib/ai/orchestrator  │
+│                  │◀──────── AnalysisResult ─────────│                         │
+└─────────────────┘        + PipelineTrace            │  Stage1 → Stage2 →      │
+        │                                              │  Stage3 → Stage4        │
+        │ GET /api/cases, /api/cases/[id]              └───────────┬─────────────┘
+        ▼                                                          │
+┌─────────────────┐                                     ┌──────────▼──────────┐
+│  Command View    │                                     │     AI_Client        │
+│ (src/components) │                                     │ src/lib/ai/client.ts │
+└─────────────────┘                                     │ (Bedrock/Gemini/     │
+        ▲                                                │  OpenAI/Anthropic)   │
+        │                                                └──────────────────────┘
+┌───────┴──────────┐                                     ┌──────────────────────┐
+│    Case_Store      │                                     │  Reference_Loader     │
+│ src/lib/db/        │                                     │ src/lib/reference/    │
+│ data/runtime-       │                                     │ src/data/reference/   │
+│ cases.json          │                                     └──────────────────────┘
+└─────────────────┘
+```
+
+**Request flow for a new analysis:**
+1. Intake View posts `{ text?, file? }` to `POST /api/analyze`.
+2. The route calls `runPipeline(input)` in the Orchestrator.
+3. Orchestrator runs Stage 1 (AI), then — if relevant — Stage 2 (deterministic), Stage 3 (AI), Stage 4 (deterministic).
+4. The route saves the completed case via `Case_Store` and returns `{ result, pipelineTrace, caseId }`.
+5. Command View renders the result; the user may reopen any case later via `GET /api/cases/[id]`.
+
+## Components and Interfaces
+
+### 1. Contract Types (`src/types/contract.ts`)
+
+Single source of truth for every shape crossing a module boundary. All API routes and components import from here — no duplicate interface declarations.
+
+```typescript
+export type ConflictLevel = "CRITICAL" | "HIGH" | "NORMAL" | "NEEDS_CLARIFICATION";
+export type StageStatus = "waiting" | "running" | "completed" | "failed" | "skipped";
+export type StageName = "extractAndNormalizePlan" | "retrieveCorridorAndProjects"
+  | "analyzeConflictAndSynthesizeOrder" | "applyPostProcessGuardrails";
+export type AgencyGroup =
+  | "BMA_PUBLIC_WORKS" | "BMA_DRAINAGE" | "BMA_DISTRICT_OFFICE"
+  | "MEA" | "MWA" | "TELECOM" | "MRTA" | "PTT" | "HIGHWAYS_GROUP";
+
+export interface RoadLocation {
+  canonicalRoadId: string | null;
+  soiRange: string | null;
+  landmarkStart: string | null;
+  landmarkEnd: string | null;
+  roadSide: "ODD" | "EVEN" | "BOTH_SIDES" | "CENTRAL" | "UNKNOWN";
+}
+
+export interface Stage1Result {
+  isRelevant: boolean;
+  roadLocation: RoadLocation;
+  extractionConfidence: number; // 0-100
+  agency: string;
+  agencyGroup: AgencyGroup;
+  projectPeriod: { startMonth: string; endMonth: string };
+  budgetTHB: number | null;
+  rawNormalizedText: string; // Thai numerals converted to Arabic, used for AI calls only
+}
+
+export interface LandmarkKm { km: number; lat: number; lng: number; name: string }
+export interface ExistingProject {
+  projectId: string; agency: string; title: string;
+  kmStart: number; kmEnd: number;
+  roadSide: "ODD" | "EVEN" | "BOTH_SIDES" | "CENTRAL";
+  status: string; completedMonth?: string; warrantyExpiresMonth?: string; budgetTHB?: number;
+}
+export interface Stage2Result {
+  landmarksChainKm: LandmarkKm[];
+  existingProjects: ExistingProject[];
+  warrantyRecordsMatched: ExistingProject[];
+  referenceCosts: { asphaltPerSqm: number; concretePerSqm: number; trafficManagementPerKm: number };
+  missingReferenceFiles: string[];
+}
+
+export interface ConflictEntry {
+  otherProjectId: string; overlapMeters: number; gapMonths: number;
+  isDirectSpatialOverlap: boolean; ruleApplied: string; bottleneckWarning?: string;
+}
+export interface Stage3Result {
+  conflictScore: number; conflictLevel: ConflictLevel;
+  conflicts: ConflictEntry[];
+  savingsEstimateTHB: number;
+  jurisdictionAlert?: string;
+  pttMarkingRequired?: boolean;
+  jointTrenchingOrderText?: string; // Thai letter draft, may be omitted
+}
+
+export interface PipelineTraceRecord {
+  stage: StageName; status: StageStatus; durationMs: number; message?: string;
+}
+
+export interface AnalysisResult {
+  isRelevant: boolean;
+  roadLocation: RoadLocation;
+  extractionConfidence: number;
+  agency: string; agencyGroup: AgencyGroup;
+  conflictScore: number; conflictLevel: ConflictLevel;
+  conflicts: ConflictEntry[];
+  savingsEstimateTHB: number;
+  jurisdictionAlert?: string;
+  clarificationRequestText?: string;
+  jointTrenchingOrderText?: string;
+  notRelevantMessage?: string;
+  extensions?: Record<string, unknown>; // Requirement 14.2 open extension point
+}
+
+export interface AnalyzeApiResponse {
+  caseId: string; result: AnalysisResult; pipelineTrace: PipelineTraceRecord[];
+}
+export interface ApiErrorResponse { errorCode: string; message: string }
+
+export interface CaseRecord {
+  caseId: string; createdAt: string; planText: string; // PDPA-masked
+  result: AnalysisResult; pipelineTrace: PipelineTraceRecord[];
+}
+```
+
+### 2. AI Client Adapter (`src/lib/ai/client.ts`)
+
+```typescript
+export interface AiCallInput {
+  system: string; prompt: string;
+  media?: { mimeType: "application/pdf" | "image/png" | "image/jpeg" | "image/webp"; base64: string }[];
+  responseSchema: object; // JSON schema used for validation of the model's structured output
+}
+export interface AiCallResult<T> { ok: true; data: T } | { ok: false; errorMessageTh: string }
+
+export async function callAi<T>(input: AiCallInput): Promise<AiCallResult<T>>;
+```
+
+- Reads `AI_PROVIDER` (`bedrock` default | `gemini` | `openai` | `anthropic`), model name, fast-fallback model name, and credentials from `process.env` only.
+- Applies a 15-second timeout per call (`AbortController`); on timeout or failure, retries once against the fast-fallback model; if that also fails, returns `{ ok: false, errorMessageTh }`.
+- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.7 and 7.15.
+- If a required env var for the selected provider is missing, returns a configuration error naming the missing variable in Thai, without ever including the credential value in the message or logs.
+
+### 3. Orchestrator (`src/lib/ai/orchestrator.ts`)
+
+```typescript
+export async function runPipeline(input: { text?: string; file?: { mimeType: string; base64: string } }):
+  Promise<{ result: AnalysisResult; pipelineTrace: PipelineTraceRecord[] }>;
+```
+
+Sequence, each step timed and pushed onto `pipelineTrace`:
+1. **`extractAndNormalizePlan`** — converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, calls `callAi<Stage1Result>`. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
+2. **`retrieveCorridorAndProjects`** — pure function calling `Reference_Loader` (no AI). Looks up `canonicalRoadId` in `bkk-road-corridors.json`; if absent, returns `landmarksChainKm: []` (never fabricated). Loads and filters the warranty CSV and district CSV by road + district. Any file read failure is caught, the file name pushed into `missingReferenceFiles`, and an empty array substituted.
+3. **`analyzeConflictAndSynthesizeOrder`** — calls `callAi<Stage3Result>` with Stage 1 output, Stage 2 output, and the scoring rules from `domain-rules.md` serialized into the prompt. Same failure handling as Stage 1.
+4. **`applyPostProcessGuardrails`** — pure deterministic function (see `guardrails.ts` below); never calls `callAi`.
+
+### 4. Guardrails Module (`src/lib/ai/guardrails.ts`)
+
+```typescript
+export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result, trace: PipelineTraceRecord[]):
+  { result: AnalysisResult; corrections: string[] };
+
+export function maskPdpa(text: string): string; // shared by guardrails and Case_Store
+```
+
+Order of operations inside `applyGuardrails`:
+1. Clamp `conflictScore` to `[0, 100]`; record a correction note if clamped.
+2. Floor negative `savingsEstimateTHB` to `0`; record a correction note if changed.
+3. If `extractionConfidence < 60` **or** both `soiRange` and landmark fields are empty, force `conflictLevel = "NEEDS_CLARIFICATION"`.
+4. Otherwise assert `conflictLevel` matches the score band (`CRITICAL` 75–100, `HIGH` 50–74, `NORMAL` 0–49); if mismatched, recompute level from the score band (AI-returned level never overrides the deterministic band mapping, except the confidence/location override above, which takes precedence).
+5. If level is `NEEDS_CLARIFICATION`: drop any suspension recommendation text, drop `jointTrenchingOrderText`, and set `clarificationRequestText` to a Thai request for a kilometer-level diagram.
+6. If level is `NORMAL`: drop `jointTrenchingOrderText` if present.
+7. Run `maskPdpa` over every string field in the result (`notRelevantMessage`, `clarificationRequestText`, `jointTrenchingOrderText`, conflict rule text, agency names).
+
+`maskPdpa` regex rules:
+- Thai mobile: `/\b0\d{2}-?\d{3}-?\d{4}\b/g` → `081-XXX-XXXX` pattern (keep leading 3 digits, mask next 3, mask last 4 partially per spec example).
+- National ID: `/\b\d{13}\b/g` → fully masked, e.g. `X-XXXX-XXXXX-XX-X`.
+
+### 5. Reference Loader (`src/lib/reference/loader.ts`)
+
+```typescript
+export function loadCorridor(canonicalRoadId: string): { landmarksChainKm: LandmarkKm[]; existingProjects: ExistingProject[] } | null;
+export function loadWarrantyRoads(): WarrantyRow[];
+export function loadDistrictRoads(district: string): DistrictRoadRow[];
+export function loadRepairCosts(): { asphaltPerSqm: 650; concretePerSqm: 1200; trafficManagementPerKm: 150000 };
+```
+
+Reads only from `src/data/reference/` (copied from `plan-A-roadwork-conflict/reference-data/`: `bkk-road-corridors.json`, `01-bma-road-under-warranty.csv`, `05-bma-district-registered-roads-2026-11.csv`, `bkk-50-districts.json`). Every function wraps file I/O in try/catch and returns an empty array/`null` on error instead of throwing, so Stage 2 never crashes the pipeline.
+
+### 6. Case Store (`src/lib/db/caseStore.ts`)
+
+```typescript
+export function saveCase(planText: string, result: AnalysisResult, pipelineTrace: PipelineTraceRecord[]): CaseRecord;
+export function listCases(): { caseId: string; createdAt: string; conflictLevel: ConflictLevel }[];
+export function getCase(caseId: string): CaseRecord | null;
+```
+
+Backed by `data/runtime-cases.json`. On first access, if the file is missing, creates it with `[]`. If the file contains invalid JSON, logs a Thai warning, returns an empty list, and does not delete or overwrite the corrupt file. `saveCase` applies `maskPdpa` to `planText` before writing (reusing the Stage 4 masking function) and never writes an entry that wasn't produced by `runPipeline`.
+
+### 7. API Routes
+
+- `POST /api/analyze` (`src/app/api/analyze/route.ts`): validates body size/type (reject > 10 MB or unsupported mime with a Thai `ApiErrorResponse`), calls `runPipeline`, calls `saveCase`, returns `AnalyzeApiResponse`. Wraps the whole handler in try/catch returning `{ errorCode, message }` with no stack trace on any unhandled error.
+- `GET /api/cases` (`src/app/api/cases/route.ts`): returns `listCases()`.
+- `GET /api/cases/[id]` (`src/app/api/cases/[id]/route.ts`): returns `getCase(id)` or a 404 Thai `ApiErrorResponse` if not found.
+
+### 8. UI Components
+
+- `src/app/page.tsx` — Intake View: textarea, file input, 3 demo-sample buttons (static strings only, loaded from a local constants file mirroring `demo-test-inputs-planA.md`), submit button (disabled while `status !== "idle"`), and a 4-row stage tracker reflecting `PipelineTraceRecord[]` statuses as they stream (simple polling or a single awaited response given the local/demo scope — stages render their final statuses from the returned trace once the request resolves, with an optimistic "running" placeholder shown immediately on submit).
+- `src/components/CommandView.tsx` — renders `RoadLocation`, color-coded `ConflictLevel` badge, conflict list table, savings breakdown, `PipelineTrace` panel, jurisdiction alert banner, clarification banner, and the Joint Trenching Order panel with "view letter" / "copy" buttons (clipboard write wrapped in try/catch with a Thai fallback message on failure).
+- `src/components/IntakeForm.tsx`, `src/components/StageTracker.tsx`, `src/components/OrderLetter.tsx` — supporting pieces split out of the two views above.
+
+## Data Models
+
+Reference data on disk (read-only, `src/data/reference/`):
+- `bkk-road-corridors.json` — per-road `canonicalRoadId`, `aliases`, `districts`, `landmarksKm`, `existingAndPlannedWorks`, `sensitiveZones`, and `bmaStandardRepairCostsTHB`.
+- `01-bma-road-under-warranty.csv` — warranty road registry (road id, completion month, warranty expiry).
+- `05-bma-district-registered-roads-2026-11.csv` — district-level soi registry.
+- `bkk-50-districts.json` — district name/id lookup.
+
+Runtime data (`data/runtime-cases.json`): an array of `CaseRecord`, append-only from the app's perspective (no update/delete endpoints in this MVP).
+
+## Error Handling
+
+| Failure point | Handling |
+|---|---|
+| Empty submission | Intake View blocks client-side, shows Thai message, no network call (Req 1.3) |
+| Oversized/unsupported file | Blocked client-side and re-checked server-side in the route handler (Req 1.4) |
+| Stage 1/3 AI call times out or returns invalid schema | `callAi` retries once on fallback model; on second failure, Orchestrator marks that stage `failed`, stops the pipeline, returns Thai message + full trace (Req 12.1–12.3) |
+| Stage 2 missing/corrupt reference file | Reference_Loader returns empty data; Stage 2 records the missing file name in the trace message; pipeline continues (Req 6.5) |
+| Unhandled exception in any API route | Caught at the route boundary, returns `{ errorCode, message }` JSON, never a stack trace (Req 12.4) |
+| `runtime-cases.json` missing | Created with `[]` on first write/read (Req 13.4) |
+| `runtime-cases.json` corrupt | Returns `[]` + Thai warning; file left untouched for manual recovery (Req 13.5) |
+| Unknown case id requested | Route returns 404 JSON with Thai message (Req 13.6) |
+| Clipboard write fails | Command View shows Thai manual-copy instruction (Req 10.4) |
+
+## Correctness Properties
+
+*A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
+
+### Property 1: Thai numeral normalization preserves non-numeral content
+
+For any input string, converting Thai numerals (๐–๙) to Arabic numerals SHALL change only the numeral characters and SHALL leave every other character in the string identical and in the same relative order.
+
+**Validates: Requirements 5.1**
+
+### Property 2: Submission gating on document presence
+
+For any intake state where the text field is empty or contains only whitespace and no file is attached, submitting SHALL NOT invoke the analysis API, and for any intake state with non-whitespace text or an attached file, submitting SHALL invoke the analysis API exactly once.
+
+**Validates: Requirements 1.2, 1.3**
+
+### Property 3: File constraint validation
+
+For any attached file, submission SHALL be blocked with a Thai message naming the limit or accepted types if and only if the file's size exceeds 10 MB or its MIME type is outside {PDF, PNG, JPEG, WebP}.
+
+**Validates: Requirements 1.4**
+
+### Property 4: Demo sample selection never triggers analysis
+
+For any of the three demo samples, selecting it SHALL set the textarea content to exactly that sample's text and SHALL NOT invoke the analysis API.
+
+**Validates: Requirements 2.2, 2.4**
+
+### Property 5: Pipeline trace completeness and stage ordering
+
+For any analysis run, the returned `PipelineTrace` SHALL contain exactly one record per stage in the fixed order [extractAndNormalizePlan, retrieveCorridorAndProjects, analyzeConflictAndSynthesizeOrder, applyPostProcessGuardrails], and each record's `durationMs` SHALL be a non-negative number.
+
+**Validates: Requirements 3.3, 4.1, 4.4**
+
+### Property 6: AI call count per stage is fixed
+
+For any analysis run, the number of `AI_Client` invocations attributable to `extractAndNormalizePlan` SHALL equal exactly 1, to `analyzeConflictAndSynthesizeOrder` SHALL equal exactly 1, and to `retrieveCorridorAndProjects` and `applyPostProcessGuardrails` SHALL equal exactly 0.
+
+**Validates: Requirements 4.2, 6.4**
+
+### Property 7: Non-relevant documents skip stages 2–4
+
+For any Plan_Document for which Stage 1 returns `isRelevant: false`, the Orchestrator SHALL record stages 2, 3, and 4 with status `skipped` and SHALL return a result containing only a Thai not-relevant message, with no conflict, savings, or order data populated.
+
+**Validates: Requirements 5.5**
+
+### Property 8: Stage 1 output shape and agency grouping
+
+For any successful Stage 1 AI response, the returned `Stage1Result` SHALL include non-null `isRelevant`, `roadLocation`, `extractionConfidence` (0–100), `agency`, `projectPeriod`, and `budgetTHB` fields, and `agencyGroup` SHALL be one of the seven defined `AgencyGroup` values.
+
+**Validates: Requirements 5.3, 5.4**
+
+### Property 9: Multimodal payload for file input
+
+For any Plan_Document submitted as an image or PDF file, the payload passed to `callAi` in Stage 1 SHALL include a `media` entry with the file's content, and SHALL NOT rely on a text-only prompt.
+
+**Validates: Requirements 5.6**
+
+### Property 10: Malformed AI output fails its stage safely
+
+For any AI response that does not validate against the expected stage's JSON schema, the owning stage (`extractAndNormalizePlan` or `analyzeConflictAndSynthesizeOrder`) SHALL be recorded with status `failed` and a Thai error message, and the Orchestrator SHALL NOT throw an unhandled exception.
+
+**Validates: Requirements 5.7, 7.15**
+
+### Property 11: Corridor lookup never fabricates landmarks
+
+For any `canonicalRoadId` present in `bkk-road-corridors.json`, `loadCorridor` SHALL return exactly that road's `landmarksChainKm` entries; for any `canonicalRoadId` absent from the file, `loadCorridor` SHALL return an empty `landmarksChainKm` array and SHALL NOT synthesize substitute entries.
+
+**Validates: Requirements 6.1, 6.6**
+
+### Property 12: Warranty/district record retrieval is filtered correctly
+
+For any road and district pair, every record returned by the warranty and district lookups SHALL match that road and that district; no record for a different road or district SHALL be included.
+
+**Validates: Requirements 6.2**
+
+### Property 13: Missing reference file degrades gracefully
+
+For any reference file that is absent or unreadable, `Reference_Loader` SHALL return an empty result for that file instead of throwing, and `retrieveCorridorAndProjects` SHALL record that file's name in the pipeline trace message.
+
+**Validates: Requirements 6.5**
+
+### Property 14: Overlap length is computed correctly
+
+For any two kilometer ranges on the same `landmarksChainKm`, the computed overlap length in meters SHALL equal `max(0, min(aEnd, bEnd) - max(aStart, bStart)) * 1000`, matching the standard interval-intersection formula.
+
+**Validates: Requirements 7.2**
+
+### Property 15: Direct spatial overlap classification
+
+For any two projects on the same road side (or the central carriageway) with overlap ≥ 100 meters, the pair SHALL be classified as `Direct_Spatial_Overlap`; for any pair with overlap < 100 meters, or on opposite odd/even sides without a central-carriageway component, the pair SHALL NOT be classified as `Direct_Spatial_Overlap`.
+
+**Validates: Requirements 7.3, 7.4**
+
+### Property 16: Opposite-side bottleneck warning
+
+For any two projects on opposite odd/even sides of the same road segment, a cumulative traffic bottleneck warning SHALL be present in the conflict entry if and only if both projects' periods overlap in time.
+
+**Validates: Requirements 7.4**
+
+### Property 17: Warranty violation forces CRITICAL
+
+For any planned excavation whose road and kilometer range intersect a warranty record still within its 24-month Warranty_Period, the resulting `conflictLevel` SHALL be `CRITICAL`.
+
+**Validates: Requirements 7.5**
+
+### Property 18: Time-gap-based severity classification
+
+For any two same-side projects, if their time gap is ≤ 6 months the resulting `conflictLevel` SHALL be `CRITICAL` with a Joint Trenching recommendation present; if the gap is > 6 and ≤ 12 months, the resulting `conflictLevel` SHALL be `HIGH`.
+
+**Validates: Requirements 7.6, 7.7**
+
+### Property 19: Cross-jurisdiction roads escalate severity
+
+For any project on a road under the Department of Highways, the Department of Rural Roads, or the Expressway Authority of Thailand, the resulting `conflictLevel` SHALL be `HIGH` or `CRITICAL`, and a jurisdiction alert naming the owning agency SHALL be present.
+
+**Validates: Requirements 7.8**
+
+### Property 20: High-risk utility overlaps force CRITICAL
+
+For any project with excavation depth > 1.2 meters overlapping a PTT high-pressure gas pipeline, or any project overlapping an MRTA tunnel structure, the resulting `conflictLevel` SHALL be `CRITICAL`, and in the PTT case a requirement for PTT engineers to mark the pipeline SHALL be present.
+
+**Validates: Requirements 7.9, 7.10**
+
+### Property 21: No-overlap projects classify as NORMAL
+
+For any project with no overlapping project on the same road side and kilometer range, the resulting `conflictLevel` SHALL be `NORMAL` and `conflictScore` SHALL be in the range 0–49.
+
+**Validates: Requirements 7.11**
+
+### Property 22: Savings estimate formula
+
+For any overlap length, repair cost rate, and avoided traffic-management cost, `savingsEstimateTHB` SHALL equal `(overlapMeters * 2.5 * costPerSqm) + avoidedTrafficManagementCost`.
+
+**Validates: Requirements 7.12**
+
+### Property 23: Joint Trenching Order presence correlates with conflict level
+
+For any analysis result, `jointTrenchingOrderText` SHALL be present and SHALL contain the involved agencies, road, kilometer range, overlap length, and savings figure if and only if `conflictLevel` is `CRITICAL` or `HIGH`; for any result where `conflictLevel` is `NORMAL` or `NEEDS_CLARIFICATION`, `jointTrenchingOrderText` SHALL be absent.
+
+**Validates: Requirements 7.13, 7.14, 8.10**
+
+### Property 24: Guardrail score and savings invariants
+
+For any guardrail-validated `AnalysisResult`, `conflictScore` SHALL be an integer in the range [0, 100] and `savingsEstimateTHB` SHALL be ≥ 0, regardless of the raw values produced by Stage 3.
+
+**Validates: Requirements 8.1**
+
+### Property 25: Guardrail clamping records corrections
+
+For any raw `conflictScore` outside [0, 100], the guardrail output SHALL clamp it to the nearest bound and SHALL record the correction in the pipeline trace; for any negative raw `savingsEstimateTHB`, the guardrail output SHALL set it to 0 and SHALL record the correction in the pipeline trace.
+
+**Validates: Requirements 8.2, 8.3**
+
+### Property 26: Conflict level matches score band
+
+For any guardrail-validated result whose `conflictLevel` is not `NEEDS_CLARIFICATION`, the level SHALL correspond to the band containing `conflictScore` (CRITICAL 75–100, HIGH 50–74, NORMAL 0–49).
+
+**Validates: Requirements 8.4**
+
+### Property 27: PDPA masking is applied everywhere and idempotently
+
+For any output or stored text containing a Thai mobile number pattern or a 13-digit national ID pattern, every occurrence SHALL be replaced with its masked form in every output field (including the Joint Trenching Order text and the stored case's plan text), and re-applying the masking function to already-masked text SHALL produce the same masked text unchanged.
+
+**Validates: Requirements 8.5, 8.6, 10.5, 13.8**
+
+### Property 28: Low confidence or missing location forces clarification
+
+For any Stage 1 result with `extractionConfidence < 60`, or any result where both `soiRange` and the landmark fields are empty, the guardrail output's `conflictLevel` SHALL be `NEEDS_CLARIFICATION`.
+
+**Validates: Requirements 8.7, 8.8**
+
+### Property 29: Clarification state removes suspension and adds request text
+
+For any result with `conflictLevel` of `NEEDS_CLARIFICATION`, the output SHALL NOT contain a suspension recommendation and SHALL contain a Thai request for a kilometer-level location diagram.
+
+**Validates: Requirements 8.9**
+
+### Property 30: Retry exhaustion fails the stage without crashing
+
+For any AI call whose primary and fallback model attempts both fail, the Orchestrator SHALL mark the owning stage as `failed`, SHALL return a JSON result containing a Thai message and the full `PipelineTrace`, and SHALL NOT throw an unhandled exception.
+
+**Validates: Requirements 12.3**
+
+### Property 31: Unhandled API errors never leak stack traces
+
+For any unhandled error raised inside an API route handler, the route SHALL return a JSON response containing an `errorCode` and a Thai `message`, and the response body SHALL NOT contain the string "at " followed by a file path or any other stack-trace-shaped content.
+
+**Validates: Requirements 12.4**
+
+### Property 32: Case save/read round trip
+
+For any completed analysis, saving the case and then reading it back by its `caseId` SHALL return a `CaseRecord` whose `planText` (post-masking), `result`, and `createdAt` are equivalent to what was saved.
+
+**Validates: Requirements 13.1**
+
+### Property 33: Case listing and lookup consistency
+
+For any set of saved cases, `listCases()` SHALL include an entry for every saved case, and `getCase(id)` SHALL return the matching record for any id that was saved and SHALL return `null` for any id that was never saved.
+
+**Validates: Requirements 13.2, 13.6**
+
+### Property 34: Unknown case id yields a Thai not-found response
+
+For any case id not present in the store, `GET /api/cases/[id]` SHALL return a not-found JSON response containing a Thai message.
+
+**Validates: Requirements 13.6**
+
+### Property 35: Plan preview numerals remain unchanged
+
+For any source Plan_Document text, the raw preview shown in the Intake View SHALL equal the original source text exactly, with Thai and Arabic numerals unchanged; only the copy sent internally to the AI_Client SHALL be numeral-normalized.
+
+**Validates: Requirements 15.3**
+
+## Testing Strategy
+
+**Unit tests** cover specific examples and edge cases:
+- Intake View renders the text area, file selector, and three demo-sample buttons with their exact labels (Req 1.1, 2.1).
+- Selecting each of the three demo samples populates the textarea with that exact text (example instance of Property 4).
+- `loadRepairCosts()` returns the exact fixed constants 650 / 1,200 / 150,000 THB (Req 6.3).
+- CSV parsing of a known warranty-road row and a known district-road row yields the expected typed fields (Req 6.7).
+- Clipboard write failure shows the Thai manual-copy fallback message (Req 10.4).
+- `runtime-cases.json` missing on first run is created with `[]`; corrupt JSON yields `[]` plus a Thai warning without deleting the file (Req 13.4, 13.5).
+- Command View displays the jurisdiction alert banner and the `NEEDS_CLARIFICATION` banner when those fields are present (Req 9.7, 9.8).
+- API route integration test: a configured-but-unreachable AI provider surfaces a Thai configuration error naming the missing env var (Req 11.5), without exposing credential values.
+- Integration test: a 15-second timeout triggers exactly one fallback-model retry (Req 12.1, 12.2), using a mocked clock and mocked `AI_Client`.
+
+**Property tests** (minimum 100 iterations each, using a library such as `fast-check`) cover Properties 1–35 above. Each property test:
+- Tags itself with **Feature: roadwork-conflict-xray, Property N: \<property text\>**.
+- Uses generators for Thai/Arabic numeral strings, synthetic km ranges, synthetic `Stage1Result`/`Stage3Result` objects, synthetic corridor/warranty/district reference data, and mocked `AI_Client` responses (both well-formed and schema-violating) so that pure logic (overlap math, savings formula, masking, guardrail clamping, trace construction, store round-trips) is exercised across the input space without making real network or AI calls.
+- For AI-call-count and payload-shape properties (6, 8, 9), the test mocks `callAi` and asserts on the captured call arguments and call count rather than invoking a real provider.
+
+## File Layout Additions
+
+```
+src/
+  types/contract.ts
+  lib/
+    ai/
+      client.ts
+      orchestrator.ts
+      guardrails.ts
+    reference/
+      loader.ts
+    db/
+      caseStore.ts
+  data/
+    reference/
+      bkk-road-corridors.json
+      01-bma-road-under-warranty.csv
+      05-bma-district-registered-roads-2026-11.csv
+      bkk-50-districts.json
+  app/
+    api/
+      analyze/route.ts
+      cases/route.ts
+      cases/[id]/route.ts
+    page.tsx
+  components/
+    IntakeForm.tsx
+    StageTracker.tsx
+    CommandView.tsx
+    OrderLetter.tsx
+data/
+  runtime-cases.json
+```
