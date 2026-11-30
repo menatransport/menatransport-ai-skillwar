@@ -16,8 +16,8 @@ General rules:
 - Never guess. If the document does not say something, use null (roadSide: "UNKNOWN").
 - Convert Thai numerals to Arabic numerals. Convert Buddhist Era years (พ.ศ.) to Gregorian by subtracting 543 (for example 2570 becomes 2027). Write months as YYYY-MM.
 - isRelevant is true only for a plan, announcement or request about road, sidewalk, excavation, pipe, cable, drainage, tunnel or similar construction work. Anything else (menus, receipts, personal letters, unrelated photos) is false.
-- canonicalRoadId: choose the id from the road list whose name or alias matches the document. Use null if the road is not in the list. Never invent an id.
-- Common names to normalise: "ถ.เลียบด่วนรามอินทรา" and "เลียบทางด่วนเอกมัย-รามอินทรา" mean ถนนประดิษฐ์มนูธรรม; "ถ.พระราม 9", "พระรามเก้า", "พระราม ๙" mean ถนนพระรามที่ 9; "ถ.อโศก" and "สุขุมวิท 21" mean ถนนอโศกมนตรี.
+- canonicalRoadId: choose the id from the road list whose name or alias matches the document. If the road is not in the provided id list, return the standard Thai road name found in the document (for example "ถนนสายไหม", "ถนนสุขาภิบาล 5", "ถนนบางนา-ตราด"); use null only if no road name is mentioned at all in the document.
+- Common names to normalise: "ถ.เลียบด่วนรามอินทรา" and "เลียบทางด่วนเอกมัย-รามอินทรา" mean ถนนประดิษฐ์มนูธรรม; "ถ.พระราม 9", "พระรามเก้า", "พระราม ๙" mean ถนนพระรามที่ 9; "ถ.อโศก" and "สุขุมวิท 21" mean ถนนอโศกมนตรี; "ถ.พหลโยธิน", "พหลโยธิน 49" mean ถนนพหลโยธิน; "ถ.สายไหม", "ซอยสายไหม 26" mean ถนนสายไหม.
 - roadSide: ODD when the document says the odd-numbered soi side (ฝั่งซอยเลขคี่) or lists only odd soi numbers, EVEN for the even-numbered side (ฝั่งซอยเลขคู่), BOTH_SIDES, CENTRAL for the median or central carriageway, otherwise UNKNOWN. ขาเข้า/ขาออก alone does not give the soi side.
 - soiRange, landmarkStart and landmarkEnd: copy the wording of the document. Do not translate them to kilometers.
 - district: the district name without the word เขต.
