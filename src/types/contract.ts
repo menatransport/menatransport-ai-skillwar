@@ -36,7 +36,9 @@ export type AgencyGroup =
   | "TELECOM"
   | "MRTA"
   | "PTT"
-  | "HIGHWAYS_GROUP";
+  | "HIGHWAYS_GROUP"
+  /** Agency that does not fit the groups above (for example a private contractor). */
+  | "OTHER";
 
 export type RoadSide = "ODD" | "EVEN" | "BOTH_SIDES" | "CENTRAL" | "UNKNOWN";
 
@@ -75,6 +77,8 @@ export interface Stage1Result {
   budgetTHB: number | null;
   /** Excavation depth in meters if stated in the document (PTT rule uses 1.2 m). */
   excavationDepthMeters?: number | null;
+  /** Road surface to be restored, if the document says so. Null when not stated. */
+  surfaceType: "ASPHALT" | "CONCRETE" | null;
   /** Thai numerals converted to Arabic. Used for AI calls only, never for UI preview. */
   rawNormalizedText: string;
 }
@@ -166,10 +170,16 @@ export interface Stage2Result {
 // Stage 3: conflict analysis
 // ---------------------------------------------------------------------------
 
+export type SideRelation = "SAME" | "OPPOSITE" | "UNKNOWN";
+
 export interface ConflictEntry {
   otherProjectId: string;
+  otherAgency?: string;
+  otherTitle?: string;
   overlapMeters: number;
-  gapMonths: number;
+  /** Months between the two projects. 0 when they run in the same months. Null when a date is missing. */
+  gapMonths: number | null;
+  sideRelation?: SideRelation;
   isDirectSpatialOverlap: boolean;
   /** True when the other project is a road still within its 24-month warranty. */
   isWarrantyViolation?: boolean;
@@ -179,12 +189,29 @@ export interface ConflictEntry {
   bottleneckWarning?: string;
 }
 
+/** The numbers behind savingsEstimateTHB, shown next to it (Requirement 9.5). */
+export interface SavingsInputs {
+  /** Length of road where the excavations overlap on the same side, overlaps merged. */
+  overlapMeters: number;
+  trenchWidthMeters: number;
+  costPerSqm: number;
+  surface: "ASPHALT" | "CONCRETE";
+  /** True when the document did not state the surface and asphalt was assumed. */
+  surfaceAssumed: boolean;
+  repairCostTHB: number;
+  trafficManagementTHB: number;
+}
+
 export interface Stage3Result {
   /** 0-100 */
   conflictScore: number;
   conflictLevel: ConflictLevel;
   conflicts: ConflictEntry[];
   savingsEstimateTHB: number;
+  savingsInputs?: SavingsInputs;
+  /** Kilometer range of the new plan on the landmark chain. Null when it could not be placed. */
+  planKmStart?: number | null;
+  planKmEnd?: number | null;
   jurisdictionAlert?: string;
   pttMarkingRequired?: boolean;
   /** Thai letter draft. May be omitted. */
@@ -214,6 +241,9 @@ export interface AnalysisResult {
   conflictLevel: ConflictLevel;
   conflicts: ConflictEntry[];
   savingsEstimateTHB: number;
+  savingsInputs?: SavingsInputs;
+  planKmStart?: number | null;
+  planKmEnd?: number | null;
   jurisdictionAlert?: string;
   pttMarkingRequired?: boolean;
   clarificationRequestText?: string;
@@ -270,6 +300,8 @@ export interface CaseRecord {
 export interface CaseSummary {
   caseId: string;
   createdAt: string;
+  /** False for documents that were not roadwork plans. Ignore conflictLevel then. */
+  isRelevant: boolean;
   conflictLevel: ConflictLevel;
 }
 
