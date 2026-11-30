@@ -145,8 +145,52 @@ export async function callAi<T>(input: AiCallInput): Promise<AiCallResult<T>>;
 
 - Reads `AI_PROVIDER` (`bedrock` default | `gemini` | `openai` | `anthropic`), model name, fast-fallback model name, and credentials from `process.env` only.
 - Applies a 15-second timeout per call (`AbortController`); on timeout or failure, retries once against the fast-fallback model; if that also fails, returns `{ ok: false, errorMessageTh }`.
-- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.7 and 7.15.
+- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.12 and 7.15.
 - If a required env var for the selected provider is missing, returns a configuration error naming the missing variable in Thai, without ever including the credential value in the message or logs.
+
+### 2b. Local OCR Client (`src/lib/ai/ocr.ts`)
+
+```typescript
+export type OcrResult =
+  | { status: "ok"; text: string; confidencePct: number; durationMs: number; engine: string; pagesRead: number; totalPages: number }
+  | { status: "no_text"; durationMs: number }   // service answered, nothing readable in the file
+  | { status: "unavailable"; reason: "connection" | "timeout" | "http_error" | "bad_response" };
+export async function tryLocalOpenThaiOcr(file: { mimeType: string; base64: string }): Promise<OcrResult>;
+```
+
+- Calls `POST ${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8080`) with `{ fileBase64, mimeType, maxPages: 3 }` and an 8-second `AbortSignal.timeout`.
+- Builds `text` from the response's `pages[].textNormalizedDigits`: pages with blank text are dropped, each remaining page gets a `[หน้า N]` marker, and the service's own page-separator string is not used. Reads `avgConfidencePct`, `totalDurationMs`, `engine`, `pagesProcessed` and `totalPagesInDocument` for the rest.
+- Returns `no_text` when every page is blank. Returns `unavailable` on connection refused, timeout, non-OK status, or invalid JSON. It never throws.
+- `unavailable` sends Stage 1 to the multimodal fallback. `no_text` does not: the document is rejected by the relevance guard (section 2c), because a reachable OCR that finds nothing means the file is a photo or a blank page, not a plan.
+- The Stage 1 trace message states the pages read out of the total when the document has more pages than were read.
+- The OCR confidence does not choose the path by itself. It is used only by the relevance guard (section 2c) and recorded in the trace. The 60% extraction-confidence guardrail in Stage 4 still applies to the AI's own extraction confidence.
+- Measured on the local service at port 8080: two Thai PDF plan documents returned 97% confidence in 0.55 to 0.70 seconds; an image of a coffee cup returned no text and 0% confidence in 0.23 seconds.
+- The service itself is the Python FastAPI app in `services/openthai-ocr/` (OpenThai 2.2, CPU-only ONNX, about 8 MB). It runs as a separate process (`--serve --port 8080`) and is not required for the app to work.
+
+### 2c. Relevance Guard (`src/lib/ai/relevanceGuard.ts`)
+
+```typescript
+export type RelevanceVerdict =
+  | "PROCEED"                // at least one keyword: let the AI decide isRelevant
+  | "REJECT_NOT_ROADWORK"    // no keyword, text is trustworthy: stop without calling the AI
+  | "REJECT_NO_TEXT"         // OCR answered but found no text: stop without calling the AI
+  | "FALLBACK_TO_MULTIMODAL";// no keyword but OCR confidence is low: let the AI read the file itself
+export function assessRelevance(input: {
+  text: string; source: "PASTED" | "OCR"; ocrConfidencePct?: number;
+}): { verdict: RelevanceVerdict; matchedKeywords: string[]; messageTh?: string };
+```
+
+| Condition | Verdict |
+|---|---|
+| source OCR and OCR returned `no_text` (handled before this function) | `REJECT_NO_TEXT` |
+| at least one keyword matched | `PROCEED` |
+| no keyword, source `PASTED` | `REJECT_NOT_ROADWORK` |
+| no keyword, source `OCR`, confidence 50 or higher | `REJECT_NOT_ROADWORK` |
+| no keyword, source `OCR`, confidence below 50 | `FALLBACK_TO_MULTIMODAL` |
+
+- Pure and deterministic. It matches a constant Thai keyword list (`ROADWORK_KEYWORDS`) against the text with all whitespace removed. The list covers roads and places (ถนน, ซอย, ทางเท้า, ผิวจราจร, แยก, กม.), work types (ขุด, วางท่อ, ร้อยสาย, ก่อสร้าง, ปรับปรุง, ซ่อมบำรุง, คืนผิว, ท่อระบายน้ำ), agencies (การประปา, การไฟฟ้า, รฟม., ปตท., โทรคมนาคม, ทางหลวง, สำนักงานเขต, กรุงเทพ), and official-document terms (โครงการ, งบประมาณ, ประกาศ, บันทึกข้อความ). The list is a plain array so the team can tune it without touching the logic.
+- A single keyword is enough to pass. The guard only removes documents that are clearly unrelated; the AI still decides `isRelevant` for everything else, so a real plan with poor OCR spelling is not rejected by mistake.
+- Before the guard, the text has control characters removed and is limited to 20,000 characters.
 
 ### 3. Orchestrator (`src/lib/ai/orchestrator.ts`)
 
@@ -156,7 +200,11 @@ export async function runPipeline(input: { text?: string; file?: { mimeType: str
 ```
 
 Sequence, each step timed and pushed onto `pipelineTrace`:
-1. **`extractAndNormalizePlan`** — converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, calls `callAi<Stage1Result>`. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
+1. **`extractAndNormalizePlan`** — builds the document text, then runs the relevance guard, then calls the AI at most once.
+   - **Image or PDF:** call `tryLocalOpenThaiOcr`. `ok` gives the page-marked text and continues. `no_text` goes straight to rejection (`REJECT_NO_TEXT`). `unavailable` skips the guard and sends the file to `callAi` as `media` (multimodal fallback).
+   - **Pasted text:** use the text directly.
+   - **Guard:** run `assessRelevance` on the text. `REJECT_*` records Stage 1 as `completed` with a message naming the reason and "AI not called", pushes `skipped` for stages 2–4, and returns a result with `isRelevant: false` and the Thai message. `FALLBACK_TO_MULTIMODAL` sends the file as `media`. `PROCEED` continues.
+   - **AI call:** converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, and calls `callAi<Stage1Result>` exactly once. The trace message records the path used (OCR or multimodal), the OCR duration, confidence and pages read out of total when OCR was used, and whether the text was shortened. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
 2. **`retrieveCorridorAndProjects`** — pure function calling `Reference_Loader` (no AI). Looks up `canonicalRoadId` in `bkk-road-corridors.json`; if absent, returns `landmarksChainKm: []` (never fabricated). Loads and filters the warranty CSV and district CSV by road + district. Any file read failure is caught, the file name pushed into `missingReferenceFiles`, and an empty array substituted.
 3. **`analyzeConflictAndSynthesizeOrder`** — calls `callAi<Stage3Result>` with Stage 1 output, Stage 2 output, and the scoring rules from `domain-rules.md` serialized into the prompt. Same failure handling as Stage 1.
 4. **`applyPostProcessGuardrails`** — pure deterministic function (see `guardrails.ts` below); never calls `callAi`.
@@ -164,10 +212,12 @@ Sequence, each step timed and pushed onto `pipelineTrace`:
 ### 4. Guardrails Module (`src/lib/ai/guardrails.ts`)
 
 ```typescript
-export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result, trace: PipelineTraceRecord[]):
-  { result: AnalysisResult; corrections: string[] };
+export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result):
+  { result: AnalysisResult; corrections: string[] }; // the orchestrator writes `corrections` to the Stage 4 trace message
 
 export function maskPdpa(text: string): string; // shared by guardrails and Case_Store
+export function maskPdpaDeep<T>(value: T): T;    // masks every string inside an object or array
+export function buildNotRelevantResult(message: string, stage1?): AnalysisResult; // isRelevant false, no conflict data, agencyGroup null
 ```
 
 Order of operations inside `applyGuardrails`:
@@ -180,19 +230,34 @@ Order of operations inside `applyGuardrails`:
 7. Run `maskPdpa` over every string field in the result (`notRelevantMessage`, `clarificationRequestText`, `jointTrenchingOrderText`, conflict rule text, agency names).
 
 `maskPdpa` regex rules:
-- Thai mobile: `/\b0\d{2}-?\d{3}-?\d{4}\b/g` → `081-XXX-XXXX` pattern (keep leading 3 digits, mask next 3, mask last 4 partially per spec example).
-- National ID: `/\b\d{13}\b/g` → fully masked, e.g. `X-XXXX-XXXXX-XX-X`.
+- Thai mobile numbers starting 06, 08 or 09, written `0812345678`, `081-234-5678`, `081 234 5678`, in Thai numerals, or as `+66 81 234 5678` → `081-XXX-XXXX` (the first three digits are kept). Nine-digit landline numbers are office numbers and are not masked.
+- National ID: 13 digits, plain or written `1-2345-67890-12-3` → `X-XXXX-XXXXX-XX-X`.
+- Patterns use digit look-arounds instead of `\b`, so surrounding Thai letters do not block a match and longer digit strings (such as budgets) are not cut.
 
 ### 5. Reference Loader (`src/lib/reference/loader.ts`)
 
 ```typescript
-export function loadCorridor(canonicalRoadId: string): { landmarksChainKm: LandmarkKm[]; existingProjects: ExistingProject[] } | null;
-export function loadWarrantyRoads(): WarrantyRow[];
-export function loadDistrictRoads(district: string): DistrictRoadRow[];
-export function loadRepairCosts(): { asphaltPerSqm: 650; concretePerSqm: 1200; trafficManagementPerKm: 150000 };
+export interface LoadResult<T> { data: T; missingFiles: string[]; warnings: string[] }
+
+export function loadCorridors(dir?): LoadResult<CorridorRecord[]>;
+export function loadCorridor(canonicalRoadId: string, dir?): LoadResult<CorridorRecord | null>;
+export function loadWarrantyRegistry(dir?): LoadResult<WarrantyRegistryRow[]>;       // 01-bma-road-under-warranty.csv
+export function loadRegisteredRoads(dir?): LoadResult<RegisteredRoadRecord[]>;      // 04 (สนย. main roads) + 05 (สนข. soi)
+export function loadDistrictNames(dir?): LoadResult<string[]>;                      // bkk-50-districts.json
+export function loadRepairCosts(): ReferenceCosts;                                  // 650 / 1,200 / 150,000 THB and 2.5 m trench width
+export function retrieveReference(query: { canonicalRoadId: string | null; district: string | null }, dir?): Stage2Result;
 ```
 
-Reads only from `src/data/reference/` (copied from `plan-A-roadwork-conflict/reference-data/`: `bkk-road-corridors.json`, `01-bma-road-under-warranty.csv`, `05-bma-district-registered-roads-2026-11.csv`, `bkk-50-districts.json`). Every function wraps file I/O in try/catch and returns an empty array/`null` on error instead of throwing, so Stage 2 never crashes the pipeline.
+Reads only from `src/data/reference/`. Every function wraps file I/O in try/catch and returns empty data plus the file name in `missingFiles` on error instead of throwing, so Stage 2 never crashes the pipeline. Parsed files are cached and re-read when the file changes.
+
+Facts about the real data files that the loader handles:
+- Corridor works use `roadSide` values `ODD_SOI_SIDE` and `BOTH_SIDES`; the loader maps them to the contract values `ODD`, `EVEN`, `BOTH_SIDES`, `CENTRAL`. A work with an unknown side, a missing or reversed km range is skipped and reported in `warnings`.
+- Planned works carry `startMonth` and `endMonth` (YYYY-MM). Warranty works carry `completedMonth` and `warrantyExpiresMonth`. These are copied to `ExistingProject`.
+- `warrantyRecordsMatched` is the corridor works whose status is `COMPLETED_UNDER_WARRANTY` (they have km positions). The warranty CSV rows have no km position, so they are returned separately as `warrantyRegistryRows`, as evidence for the AI prompt and the trace.
+- The warranty CSV has quoted line breaks in headers and cells, and dates such as `28 ต.ค. 67`, `23. ธ.ค. 67` and `24 Oct 67` with two-digit Buddhist Era years. `src/lib/reference/csv.ts` and `thaiDate.ts` read these into YYYY-MM.
+- Road names in the registries do not always match the standard name: Rama 9 appears as `พระราม 9`, not `พระรามที่ 9`. Matching uses the standard name plus all aliases, with whitespace removed and Thai numerals converted, against the road-name column only.
+- Registered roads are filtered by district (the extracted district, or the districts of the corridor when none was given) and capped at 40 rows for the prompt; `registeredRoadsTotal` keeps the full count.
+- A road that is not in the corridor file gives empty landmarks, projects and registry rows. Nothing is substituted.
 
 ### 6. Case Store (`src/lib/db/caseStore.ts`)
 
@@ -209,6 +274,7 @@ Backed by `data/runtime-cases.json`. On first access, if the file is missing, cr
 - `POST /api/analyze` (`src/app/api/analyze/route.ts`): validates body size/type (reject > 10 MB or unsupported mime with a Thai `ApiErrorResponse`), calls `runPipeline`, calls `saveCase`, returns `AnalyzeApiResponse`. Wraps the whole handler in try/catch returning `{ errorCode, message }` with no stack trace on any unhandled error.
 - `GET /api/cases` (`src/app/api/cases/route.ts`): returns `listCases()`.
 - `GET /api/cases/[id]` (`src/app/api/cases/[id]/route.ts`): returns `getCase(id)` or a 404 Thai `ApiErrorResponse` if not found.
+- `GET /api/health` (`src/app/api/health/route.ts`): returns a `HealthResponse` (defined in `contract.ts`): OCR `ready` or `unavailable` (calls `GET ${OCR_SERVICE_URL}/health` with a 1.5-second timeout), AI provider name with `configured` and the names (not values) of missing environment variables, and the names of missing reference files. Wrapped in try/catch; a failing check is reported in the body, never as a stack trace.
 
 ### 8. UI Components
 
@@ -234,6 +300,9 @@ Runtime data (`data/runtime-cases.json`): an array of `CaseRecord`, append-only 
 | Oversized/unsupported file | Blocked client-side and re-checked server-side in the route handler (Req 1.4) |
 | Stage 1/3 AI call times out or returns invalid schema | `callAi` retries once on fallback model; on second failure, Orchestrator marks that stage `failed`, stops the pipeline, returns Thai message + full trace (Req 12.1–12.3) |
 | Stage 2 missing/corrupt reference file | Reference_Loader returns empty data; Stage 2 records the missing file name in the trace message; pipeline continues (Req 6.5) |
+| OCR service not running, slow, or answering with an error | `tryLocalOpenThaiOcr` returns `unavailable`; Stage 1 sends the file to the AI as multimodal input and notes the fallback in the trace |
+| OCR finds no text in the file | Relevance guard rejects without an AI call; Intake View shows a Thai alert asking for a clearer file |
+| Document is not a roadwork or utility plan | Relevance guard rejects without an AI call (or the AI sets `isRelevant: false`); stages 2–4 are skipped; Intake View shows the Thai message as an alert |
 | Unhandled exception in any API route | Caught at the route boundary, returns `{ errorCode, message }` JSON, never a stack trace (Req 12.4) |
 | `runtime-cases.json` missing | Created with `[]` on first write/read (Req 13.4) |
 | `runtime-cases.json` corrupt | Returns `[]` + Thai warning; file left untouched for manual recovery (Req 13.5) |
@@ -276,15 +345,15 @@ For any analysis run, the returned `PipelineTrace` SHALL contain exactly one rec
 
 ### Property 6: AI call count per stage is fixed
 
-For any analysis run, the number of `AI_Client` invocations attributable to `extractAndNormalizePlan` SHALL equal exactly 1, to `analyzeConflictAndSynthesizeOrder` SHALL equal exactly 1, and to `retrieveCorridorAndProjects` and `applyPostProcessGuardrails` SHALL equal exactly 0.
+For any analysis run in which the relevance guard does not reject the document, the number of `AI_Client` invocations attributable to `extractAndNormalizePlan` SHALL equal exactly 1, to `analyzeConflictAndSynthesizeOrder` SHALL equal exactly 1 (when Stage 3 runs), and to `retrieveCorridorAndProjects` and `applyPostProcessGuardrails` SHALL equal exactly 0. When the relevance guard rejects the document, the number of `AI_Client` invocations in the whole run SHALL equal 0.
 
 **Validates: Requirements 4.2, 6.4**
 
 ### Property 7: Non-relevant documents skip stages 2–4
 
-For any Plan_Document for which Stage 1 returns `isRelevant: false`, the Orchestrator SHALL record stages 2, 3, and 4 with status `skipped` and SHALL return a result containing only a Thai not-relevant message, with no conflict, savings, or order data populated.
+For any Plan_Document for which Stage 1 returns `isRelevant: false` or the relevance guard rejects the document, the Orchestrator SHALL record stages 2, 3, and 4 with status `skipped` and SHALL return a result containing only a Thai not-relevant message, with no conflict, savings, or order data populated.
 
-**Validates: Requirements 5.5**
+**Validates: Requirements 5.5, 5.14, 5.15, 5.18**
 
 ### Property 8: Stage 1 output shape and agency grouping
 
@@ -292,17 +361,17 @@ For any successful Stage 1 AI response, the returned `Stage1Result` SHALL includ
 
 **Validates: Requirements 5.3, 5.4**
 
-### Property 9: Multimodal payload for file input
+### Property 9: OCR first, multimodal fallback for file input
 
-For any Plan_Document submitted as an image or PDF file, the payload passed to `callAi` in Stage 1 SHALL include a `media` entry with the file's content, and SHALL NOT rely on a text-only prompt.
+For any Plan_Document submitted as an image or PDF file: if the OCR client returns `ok`, the payload passed to `callAi` in Stage 1 SHALL contain that text and no `media` entry; if it returns `unavailable`, the payload SHALL include a `media` entry with the file's content and the stage SHALL NOT fail because of the OCR client; if it returns `no_text`, `callAi` SHALL NOT be invoked. Whenever `callAi` is invoked in Stage 1 it SHALL be invoked exactly once.
 
-**Validates: Requirements 5.6**
+**Validates: Requirements 5.6, 5.7, 5.8, 5.9, 5.14**
 
 ### Property 10: Malformed AI output fails its stage safely
 
 For any AI response that does not validate against the expected stage's JSON schema, the owning stage (`extractAndNormalizePlan` or `analyzeConflictAndSynthesizeOrder`) SHALL be recorded with status `failed` and a Thai error message, and the Orchestrator SHALL NOT throw an unhandled exception.
 
-**Validates: Requirements 5.7, 7.15**
+**Validates: Requirements 5.12, 7.15**
 
 ### Property 11: Corridor lookup never fabricates landmarks
 
@@ -454,6 +523,18 @@ For any source Plan_Document text, the raw preview shown in the Intake View SHAL
 
 **Validates: Requirements 15.3**
 
+### Property 36: Relevance guard decisions
+
+For any document text, source, and OCR confidence: if the text (with whitespace removed) contains at least one keyword from `ROADWORK_KEYWORDS`, the verdict SHALL be `PROCEED`; if it contains none, the verdict SHALL be `REJECT_NOT_ROADWORK` when the source is pasted text or the OCR confidence is 50 or higher, and `FALLBACK_TO_MULTIMODAL` when the source is OCR with confidence below 50. The verdict SHALL not depend on whitespace placement inside the text, and the function SHALL return the matched keywords it used.
+
+**Validates: Requirements 5.13, 5.15, 5.16, 5.17**
+
+### Property 37: Health endpoint never leaks secrets
+
+For any combination of environment variables, OCR availability, and missing reference files, the `GET /api/health` response SHALL be valid JSON that lists only the names of missing environment variables and files, SHALL contain none of the configured credential values, and SHALL contain no stack-trace-shaped content.
+
+**Validates: Requirements 16.1, 16.2**
+
 ## Testing Strategy
 
 **Unit tests** cover specific examples and edge cases:
@@ -467,7 +548,7 @@ For any source Plan_Document text, the raw preview shown in the Intake View SHAL
 - API route integration test: a configured-but-unreachable AI provider surfaces a Thai configuration error naming the missing env var (Req 11.5), without exposing credential values.
 - Integration test: a 15-second timeout triggers exactly one fallback-model retry (Req 12.1, 12.2), using a mocked clock and mocked `AI_Client`.
 
-**Property tests** (minimum 100 iterations each, using a library such as `fast-check`) cover Properties 1–35 above. Each property test:
+**Property tests** (minimum 100 iterations each, using a library such as `fast-check`) cover Properties 1–37 above. Each property test:
 - Tags itself with **Feature: roadwork-conflict-xray, Property N: \<property text\>**.
 - Uses generators for Thai/Arabic numeral strings, synthetic km ranges, synthetic `Stage1Result`/`Stage3Result` objects, synthetic corridor/warranty/district reference data, and mocked `AI_Client` responses (both well-formed and schema-violating) so that pure logic (overlap math, savings formula, masking, guardrail clamping, trace construction, store round-trips) is exercised across the input space without making real network or AI calls.
 - For AI-call-count and payload-shape properties (6, 8, 9), the test mocks `callAi` and asserts on the captured call arguments and call count rather than invoking a real provider.
