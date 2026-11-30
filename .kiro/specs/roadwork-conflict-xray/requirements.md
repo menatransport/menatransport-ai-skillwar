@@ -149,6 +149,11 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 13. THE Stage_3_Analyzer SHALL draft a Joint_Trenching_Order in Thai that names the agencies, road, kilometer range, overlap length, and Savings_Estimate.
 14. WHEN the Conflict_Level is `NORMAL`, THE Stage_3_Analyzer SHALL omit the Joint_Trenching_Order.
 15. IF the AI_Client returns output that does not match the Stage 3 schema, THEN THE Stage_3_Analyzer SHALL report a failed stage with a Thai error message.
+16. THE division of work in Stage 3 SHALL be: the AI_Client places the new work on the Landmarks_Chain as a kilometer range and reads from the document whether the road belongs to another agency, whether the work meets a PTT gas pipeline or an MRTA structure, and the wording of the order; the code SHALL compute the overlaps, time gaps, warranty status, Conflict_Level, Conflict_Score, and Savings_Estimate from the Reference_Data and the kilometer range.
+17. IF the Landmarks_Chain has fewer than two landmarks, THEN THE Orchestrator SHALL NOT call the AI_Client in Stage 3 and SHALL return Conflict_Level `NEEDS_CLARIFICATION`.
+18. IF the AI_Client cannot place the work, or returns a kilometer range outside the Landmarks_Chain, THEN THE Stage_3_Analyzer SHALL return Conflict_Level `NEEDS_CLARIFICATION` and SHALL NOT compute overlaps.
+19. THE Stage_3_Analyzer SHALL have the AI_Client write the Joint_Trenching_Order with placeholder tokens for the agencies, kilometer range, overlap length, and Savings_Estimate, and the code SHALL replace the tokens with the computed values, so that the numbers in the letter always equal the numbers on screen.
+20. WHEN the excavation depth is above 1.2 meters or not stated, and the document says the work meets a PTT high-pressure gas pipeline, THE Stage_3_Analyzer SHALL treat the depth condition as met.
 
 ### Requirement 8: Stage 4 Guardrails and PDPA Masking
 
@@ -200,8 +205,8 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 
 #### Acceptance Criteria
 
-1. THE AI_Client SHALL use Amazon Bedrock Converse as the default provider.
-2. WHERE `.env.local` selects Gemini, OpenAI, or Anthropic, THE AI_Client SHALL call that provider without changes to the Orchestrator.
+1. THE AI_Client SHALL use Google Gemini as the default provider, with `gemini-4-hydrogen` as the main model and `gemini-3.5-flash-lite` as the fast fallback model, both changeable through environment variables.
+2. THE AI_Client SHALL isolate each provider behind one adapter function, so that another provider (Amazon Bedrock, OpenAI, Anthropic) can be added without changing the Orchestrator. WHERE `AI_PROVIDER` names a provider that is not implemented, THE AI_Client SHALL return a Thai configuration error.
 3. THE AI_Client SHALL accept text input and image or PDF page input.
 4. THE AI_Client SHALL read provider selection, model names, fast fallback model name, and credentials only from environment variables.
 5. IF a required environment variable for the selected provider is missing, THEN THE AI_Client SHALL return a configuration error with a Thai message that names the missing variable and SHALL NOT expose credentials.

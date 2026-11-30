@@ -25,6 +25,16 @@ const NATIONAL_ID = new RegExp(
   "g",
 );
 
+/**
+ * The same ID written with dashes where OCR may have read a digit as a look-alike letter
+ * (O for 0, I or l for 1), as in 1-1005-O0234-56-7. The dashes make the structure certain.
+ */
+const LOOKALIKE = "[0-9๐-๙OoIl]";
+const NATIONAL_ID_DASHED = new RegExp(
+  `(?<![0-9๐-๙A-Za-z])${DIGIT}-${LOOKALIKE}{4}-${LOOKALIKE}{5}-${LOOKALIKE}{2}-${LOOKALIKE}(?![0-9๐-๙A-Za-z])`,
+  "g",
+);
+
 /** Thai mobile number starting 06, 08 or 09, written 0812345678, 081-234-5678 or 081 234 5678. */
 const MOBILE_LOCAL = new RegExp(
   `${NOT_DIGIT_BEFORE}([0๐][6-9๖-๙]${DIGIT})[-\\s]?${DIGIT}{3}[-\\s]?${DIGIT}{4}${NOT_DIGIT_AFTER}`,
@@ -44,6 +54,7 @@ const MOBILE_INTERNATIONAL = new RegExp(
 export function maskPdpa(text: string): string {
   return text
     .replace(NATIONAL_ID, "X-XXXX-XXXXX-XX-X")
+    .replace(NATIONAL_ID_DASHED, "X-XXXX-XXXXX-XX-X")
     .replace(MOBILE_INTERNATIONAL, "+66 $1-XXX-XXXX")
     .replace(MOBILE_LOCAL, "$1-XXX-XXXX");
 }
@@ -151,6 +162,9 @@ export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result): Gua
     conflictLevel: level,
     conflicts: stage3.conflicts,
     savingsEstimateTHB: savings,
+    savingsInputs: stage3.savingsInputs,
+    planKmStart: stage3.planKmStart,
+    planKmEnd: stage3.planKmEnd,
     jurisdictionAlert: stage3.jurisdictionAlert,
     pttMarkingRequired: stage3.pttMarkingRequired,
     clarificationRequestText,
