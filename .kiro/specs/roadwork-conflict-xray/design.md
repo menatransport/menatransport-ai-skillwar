@@ -133,20 +133,24 @@ export interface CaseRecord {
 ### 2. AI Client Adapter (`src/lib/ai/client.ts`)
 
 ```typescript
-export interface AiCallInput {
+export interface AiCallInput<T> {
   system: string; prompt: string;
   media?: { mimeType: "application/pdf" | "image/png" | "image/jpeg" | "image/webp"; base64: string }[];
-  responseSchema: object; // JSON schema used for validation of the model's structured output
+  schema: z.ZodType<T>;          // sent to the provider as JSON Schema and used to check the answer
+  thinking?: "low" | "medium";
 }
-export interface AiCallResult<T> { ok: true; data: T } | { ok: false; errorMessageTh: string }
-
-export async function callAi<T>(input: AiCallInput): Promise<AiCallResult<T>>;
+export type AiCallResult<T> =
+  | { ok: true; data: T; model: string; attempts: number; durationMs: number }
+  | { ok: false; kind: "config" | "timeout" | "provider" | "invalid_output"; errorMessageTh: string; detail: string; attempts: number };
+export async function callAi<T>(input: AiCallInput<T>, options?: { env?; providers? }): Promise<AiCallResult<T>>;
+export function getAiConfigStatus(env?): { provider: string; configured: boolean; missingEnvVars: string[] }; // names only
 ```
 
-- Reads `AI_PROVIDER` (`bedrock` default | `gemini` | `openai` | `anthropic`), model name, fast-fallback model name, and credentials from `process.env` only.
-- Applies a 15-second timeout per call (`AbortController`); on timeout or failure, retries once against the fast-fallback model; if that also fails, returns `{ ok: false, errorMessageTh }`.
-- Validates the provider's structured output against `responseSchema` before returning `ok: true`; on mismatch returns `{ ok: false, errorMessageTh }` — this is the single implementation point for both Requirement 5.12 and 7.15.
-- If a required env var for the selected provider is missing, returns a configuration error naming the missing variable in Thai, without ever including the credential value in the message or logs.
+- Reads `AI_PROVIDER` (default `gemini`), `AI_MODEL` (default `gemini-4-hydrogen`), `AI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`), `AI_TIMEOUT_MS` (default 15000), `AI_THINKING_STAGE1` / `AI_THINKING_STAGE3` and the credentials from the environment only. The Gemini SDK `@google/genai` is used; other providers are added to the `PROVIDERS` table without touching the orchestrator. This build ships Gemini only.
+- Gemini 4 requires a thinking level and its default (`high`) is too slow for the 15-second limit, so Stage 1 uses `low` and Stage 3 uses `medium` unless overridden.
+- Applies a timeout per attempt; on timeout, provider error, or an answer that fails validation, retries once on the fallback model; if that also fails, returns `ok: false` with a Thai message and a short `detail` (secrets removed) for logs and the command line tools.
+- Validates the answer against `schema` before returning `ok: true`. This is the single implementation point for Requirements 5.12 and 7.15. The schemas (`schemas.ts`) carry no numeric bounds; out-of-range numbers are corrected by the guardrails.
+- A missing credential returns a configuration error that names the variable in Thai and never contains its value. Anything that looks like a key is removed from logged text.
 
 ### 2b. Local OCR Client (`src/lib/ai/ocr.ts`)
 
@@ -206,8 +210,27 @@ Sequence, each step timed and pushed onto `pipelineTrace`:
    - **Guard:** run `assessRelevance` on the text. `REJECT_*` records Stage 1 as `completed` with a message naming the reason and "AI not called", pushes `skipped` for stages 2–4, and returns a result with `isRelevant: false` and the Thai message. `FALLBACK_TO_MULTIMODAL` sends the file as `media`. `PROCEED` continues.
    - **AI call:** converts Thai numerals to Arabic in a local copy of the text (the original is preserved separately for the UI preview per Requirement 15.3), builds the prompt with the road alias table from `domain-rules.md`, and calls `callAi<Stage1Result>` exactly once. The trace message records the path used (OCR or multimodal), the OCR duration, confidence and pages read out of total when OCR was used, and whether the text was shortened. If `callAi` fails, record `failed` with its Thai message and stop. If `isRelevant === false`, record `completed`, then push `skipped` records for stages 2–4 and return a result containing only `notRelevantMessage`.
 2. **`retrieveCorridorAndProjects`** — pure function calling `Reference_Loader` (no AI). Looks up `canonicalRoadId` in `bkk-road-corridors.json`; if absent, returns `landmarksChainKm: []` (never fabricated). Loads and filters the warranty CSV and district CSV by road + district. Any file read failure is caught, the file name pushed into `missingReferenceFiles`, and an empty array substituted.
-3. **`analyzeConflictAndSynthesizeOrder`** — calls `callAi<Stage3Result>` with Stage 1 output, Stage 2 output, and the scoring rules from `domain-rules.md` serialized into the prompt. Same failure handling as Stage 1.
+3. **`analyzeConflictAndSynthesizeOrder`** — see section 3b. With fewer than two landmarks it skips the AI call and returns `NEEDS_CLARIFICATION`. Otherwise one `callAi` call places the work on the landmark chain and reads the flags, then `conflictMath.ts` computes everything else. Same failure handling as Stage 1.
 4. **`applyPostProcessGuardrails`** — pure deterministic function (see `guardrails.ts` below); never calls `callAi`.
+
+### 3b. Conflict Analysis (`src/lib/ai/conflictMath.ts`, `orderLetter.ts`, `prompts.ts`)
+
+The AI is good at reading Thai text and poor at arithmetic, so Stage 3 splits the work (Requirements 7.16 to 7.20).
+
+**The AI returns** (`stage3OutputSchema`): `planKmStart`, `planKmEnd` (the work placed on the landmark chain, or null), `planKmBasis` (Thai sentence naming the landmarks used), `roadOwnerIfNotBma`, `overlapsPttGasPipeline`, `overlapsMrtaStructure`, and `orderLetterTh`.
+
+**The code computes** (`analyzeConflicts`), for every existing project on the road whose km range overlaps the plan:
+- overlap in meters (`overlapMeters`), and same side / opposite side / unknown (`sideRelation`; both-sides and central carriageway count as the same side; an unknown plan side never counts as direct overlap),
+- months between the two projects (`gapMonths`; 0 when they share a month; null when a date is missing),
+- warranty status: the plan starts on or before the project's warranty end month,
+- the level of each pair: warranty violation `CRITICAL`; same side, overlap of 100 m or more and gap of 6 months or less `CRITICAL`; gap of 7 to 12 months `HIGH`; opposite sides in the same months `HIGH` with a bottleneck warning; unknown date or side `HIGH`; everything else `NORMAL`,
+- the overall level: the worst pair, raised to `CRITICAL` by a PTT pipeline (depth over 1.2 m or not stated) or an MRTA structure, and to at least `HIGH` by a road owned by another agency,
+- the score: base 80 / 60 / 10 for CRITICAL / HIGH / NORMAL (25 when only informational overlaps exist), plus 5 for every trigger after the first, capped at 100 / 74 / 49,
+- savings: merged length of same-side direct overlaps at `HIGH` or above, times 2.5 m, times 650 (asphalt, the default when the document does not say) or 1,200 (concrete) THB per sqm, plus 150,000 THB per kilometer of that length. The inputs are returned as `savingsInputs`.
+
+**The letter:** the AI writes the wording with the tokens `{{AGENCY_LIST}}`, `{{KM_RANGE}}`, `{{OVERLAP_M}}`, `{{SAVINGS_THB}}`. `fillOrderLetter` replaces them with the computed values and adds any fact whose token the AI left out. A footer states that the draft must be checked by an authorised officer. The letter is produced for `HIGH` and `CRITICAL` only.
+
+Because the numbers come from code and the reference files, the same document and the same data always give the same level, score and savings.
 
 ### 4. Guardrails Module (`src/lib/ai/guardrails.ts`)
 

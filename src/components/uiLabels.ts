@@ -117,6 +117,7 @@ export const AGENCY_GROUP_TH: Record<AgencyGroup, string> = {
   MRTA: "การรถไฟฟ้าขนส่งมวลชนแห่งประเทศไทย (รฟม.)",
   PTT: "บมจ. ปตท. (ท่อก๊าซธรรมชาติ)",
   HIGHWAYS_GROUP: "กรมทางหลวง / ทางหลวงชนบท / กทพ.",
+  OTHER: "หน่วยงานอื่น",
 };
 
 /** Short agency names for dense rows (case strip, legend). */
@@ -130,6 +131,7 @@ export const AGENCY_SHORT_TH: Record<AgencyGroup, string> = {
   MRTA: "รฟม.",
   PTT: "ปตท.",
   HIGHWAYS_GROUP: "ทล./ทช./กทพ.",
+  OTHER: "อื่นๆ",
 };
 
 export const AGENCY_GROUPS: readonly AgencyGroup[] = [
@@ -142,6 +144,7 @@ export const AGENCY_GROUPS: readonly AgencyGroup[] = [
   "MRTA",
   "PTT",
   "HIGHWAYS_GROUP",
+  "OTHER",
 ];
 
 export const LEVEL_ORDER: readonly ConflictLevel[] = ["CRITICAL", "HIGH", "NEEDS_CLARIFICATION", "NORMAL"];
@@ -157,6 +160,7 @@ export const AGENCY_DOT_CLASS: Record<AgencyGroup, string> = {
   MRTA: "bg-agency-mrta",
   PTT: "bg-agency-ptt",
   HIGHWAYS_GROUP: "bg-agency-highways",
+  OTHER: "bg-ink-3",
 };
 
 /** BMA reference repair costs, domain-rules.md section 4 (static reference, not an AI result). */

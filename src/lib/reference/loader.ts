@@ -129,6 +129,11 @@ function optionalMonth(value: unknown): string | undefined {
   return typeof value === "string" && MONTH_PATTERN.test(value) ? value : undefined;
 }
 
+/** Drops source remarks such as "(ข้อมูลจริงจาก data.bangkok.go.th)" that the data file appends to agency names. */
+export function cleanAgencyName(name: string): string {
+  return name.replace(/\s*\((?:ข้อมูลจริงจาก|ข้อมูลจำลอง)[^)]*\)/g, "").trim();
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -174,7 +179,7 @@ function parseCorridors(text: string): CorridorParseResult | null {
       }
       existingProjects.push({
         projectId: work.projectId,
-        agency: String(work.agency ?? ""),
+        agency: cleanAgencyName(String(work.agency ?? "")),
         title: String(work.title ?? ""),
         kmStart: work.kmStart,
         kmEnd: work.kmEnd,

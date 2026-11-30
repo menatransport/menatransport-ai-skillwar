@@ -105,7 +105,13 @@ function ConflictRow({ entry }: { entry: ConflictEntry }) {
           ทับซ้อน <span className="font-mono font-semibold tabular-nums text-ink">{formatNumber(entry.overlapMeters)}</span> ม.
         </span>
         <span>
-          ห่างกัน <span className="font-mono font-semibold tabular-nums text-ink">{decimal.format(entry.gapMonths)}</span> เดือน
+          {entry.gapMonths === null ? (
+            "ไม่ทราบระยะห่างเวลา"
+          ) : (
+            <>
+              ห่างกัน <span className="font-mono font-semibold tabular-nums text-ink">{decimal.format(entry.gapMonths)}</span> เดือน
+            </>
+          )}
         </span>
         <span className={entry.isDirectSpatialOverlap ? "font-semibold text-ink" : ""}>
           {entry.isDirectSpatialOverlap ? "ทับแนวหลุมขุดโดยตรง" : "ไม่ทับแนวหลุมโดยตรง"}

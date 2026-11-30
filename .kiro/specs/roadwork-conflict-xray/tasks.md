@@ -68,8 +68,8 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - **Validates: Requirements 8.7, 8.8, 8.9, 8.10**
 
 - [ ] 4. AI client adapter
-  - [ ] 4.1 Implement `src/lib/ai/client.ts`
-    - Implement `callAi` with provider selection from env (bedrock default, gemini, openai, anthropic), text and PDF/image input
+  - [x] 4.1 Implement `src/lib/ai/client.ts`
+    - Implement `callAi` with provider selection from env (Gemini default via `@google/genai`; other providers plug into the `PROVIDERS` table), text and PDF/image input, thinking level per stage
     - 15-second timeout via `AbortController`, one retry on fast-fallback model, JSON schema validation of output
     - Thai configuration error naming a missing env var without exposing credentials
     - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 12.1, 12.2, 5.12, 7.15_
@@ -106,7 +106,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - **Validates: Requirements 5.13, 5.15, 5.16, 5.17**
 
 - [ ] 5. Orchestrator and conflict helpers
-  - [ ] 5.1 Implement deterministic conflict helpers in `src/lib/ai/conflictMath.ts`
+  - [x] 5.1 Implement deterministic conflict helpers in `src/lib/ai/conflictMath.ts`
     - Functions for overlap meters, Direct_Spatial_Overlap classification, opposite-side bottleneck flag, time-gap severity, warranty/jurisdiction/PTT/MRTA escalation, and savings formula
     - Used to precompute facts for the Stage 3 prompt and to cross-check Stage 3 output
     - _Requirements: 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.12_
@@ -123,7 +123,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - **Property 22: Savings estimate formula**
     - **Validates: Requirements 7.2, 7.3, 7.4, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10, 7.11, 7.12**
 
-  - [ ] 5.3 Implement `src/lib/ai/orchestrator.ts`
+  - [x] 5.3 Implement `src/lib/ai/orchestrator.ts`
     - `runPipeline` running the four stages in order, timing each and appending a `PipelineTraceRecord`
     - Stage 1 text: for files call `tryLocalOpenThaiOcr` (`ok` gives the text, `no_text` rejects, `unavailable` falls back to multimodal media); for pasted text use it directly
     - Stage 1 guard: run `assessRelevance` and the 20,000-character limit before any AI call; `REJECT_*` stops the pipeline without an AI call, `FALLBACK_TO_MULTIMODAL` sends the file as media, `PROCEED` continues
@@ -155,7 +155,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - **Validates: Requirements 5.3, 5.4, 5.6, 5.7, 5.8, 5.9, 5.10, 5.12, 5.14, 7.13, 7.14, 7.15, 8.10, 12.3**
 
 - [ ] 6. Case store
-  - [ ] 6.1 Implement `src/lib/db/caseStore.ts`
+  - [x] 6.1 Implement `src/lib/db/caseStore.ts`
     - `saveCase` (masks plan text with `maskPdpa`), `listCases`, `getCase` backed by `data/runtime-cases.json`
     - Create file with `[]` if missing; on invalid JSON return empty list with Thai warning and leave file untouched
     - _Requirements: 13.1, 13.2, 13.4, 13.5, 13.6, 13.7, 13.8_
@@ -173,16 +173,16 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 8. API routes
-  - [ ] 8.1 Implement `POST /api/analyze` in `src/app/api/analyze/route.ts`
+  - [x] 8.1 Implement `POST /api/analyze` in `src/app/api/analyze/route.ts`
     - Validate body size (10 MB) and MIME type with Thai errors, call `runPipeline`, call `saveCase`, return `AnalyzeApiResponse`
     - Catch all errors and return `{ errorCode, message }` without stack traces
     - _Requirements: 1.2, 1.4, 12.3, 12.4, 13.1_
 
-  - [ ] 8.2 Implement cases routes
+  - [x] 8.2 Implement cases routes
     - `src/app/api/cases/route.ts` for listing and `src/app/api/cases/[id]/route.ts` for one case with Thai 404 JSON
     - _Requirements: 13.2, 13.6, 12.4_
 
-  - [ ] 8.4 Implement `GET /api/health` in `src/app/api/health/route.ts`
+  - [x] 8.4 Implement `GET /api/health` in `src/app/api/health/route.ts`
     - Add `HealthResponse` to `src/types/contract.ts`
     - Check OCR (`GET ${OCR_SERVICE_URL}/health`, 1.5-second timeout), AI provider configuration (names of missing env vars only), and presence of the reference files
     - Never include credential values; catch every error and report it in the body
@@ -228,13 +228,13 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - _Requirements: 1.1, 2.1, 9.7, 9.8, 10.4_
 
 - [ ] 10. Demo readiness
-  - [ ] 10.1 Add `scripts/preflight.mjs` and the `preflight` npm script
+  - [x] 10.1 Add `scripts/preflight.mjs` and the `preflight` npm script
     - Plain Node ESM script with no new dependency
     - Check OCR `GET /health` on the configured URL (warning only), AI env variables for the selected provider (error), and the reference files (error)
     - Exit non-zero on errors; print Thai results
     - _Requirements: 16.4_
 
-  - [ ] 10.2 Write the demo runbook in `README.md`
+  - [x] 10.2 Write the demo runbook in `README.md`
     - Start OCR on port 8080, `npm run build` then `npm run start` on port 3000, `npm run preflight`, warm-up run of each sample and demo file, mobile hotspot as network backup
     - _Requirements: 16.6_
 

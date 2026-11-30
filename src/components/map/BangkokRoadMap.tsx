@@ -68,6 +68,7 @@ const AGENCY_VAR: Record<AgencyGroup, string> = {
   MRTA: "--agency-mrta",
   PTT: "--agency-ptt",
   HIGHWAYS_GROUP: "--agency-highways",
+  OTHER: "--ink-3",
 };
 
 function cssVar(name: string, fallback: string): string {

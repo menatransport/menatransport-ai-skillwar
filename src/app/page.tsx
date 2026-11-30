@@ -121,7 +121,12 @@ function readCaseList(value: unknown): { items: CaseSummary[]; warning: string |
       !seen.has(item.caseId)
     ) {
       seen.add(item.caseId);
-      items.push({ caseId: item.caseId, createdAt: item.createdAt, conflictLevel: item.conflictLevel });
+      items.push({
+        caseId: item.caseId,
+        createdAt: item.createdAt,
+        isRelevant: item.isRelevant !== false,
+        conflictLevel: item.conflictLevel,
+      });
     }
   }
   const warning =
