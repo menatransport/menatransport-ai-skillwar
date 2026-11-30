@@ -212,10 +212,12 @@ Sequence, each step timed and pushed onto `pipelineTrace`:
 ### 4. Guardrails Module (`src/lib/ai/guardrails.ts`)
 
 ```typescript
-export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result, trace: PipelineTraceRecord[]):
-  { result: AnalysisResult; corrections: string[] };
+export function applyGuardrails(stage1: Stage1Result, stage3: Stage3Result):
+  { result: AnalysisResult; corrections: string[] }; // the orchestrator writes `corrections` to the Stage 4 trace message
 
 export function maskPdpa(text: string): string; // shared by guardrails and Case_Store
+export function maskPdpaDeep<T>(value: T): T;    // masks every string inside an object or array
+export function buildNotRelevantResult(message: string, stage1?): AnalysisResult; // isRelevant false, no conflict data, agencyGroup null
 ```
 
 Order of operations inside `applyGuardrails`:
@@ -228,19 +230,34 @@ Order of operations inside `applyGuardrails`:
 7. Run `maskPdpa` over every string field in the result (`notRelevantMessage`, `clarificationRequestText`, `jointTrenchingOrderText`, conflict rule text, agency names).
 
 `maskPdpa` regex rules:
-- Thai mobile: `/\b0\d{2}-?\d{3}-?\d{4}\b/g` → `081-XXX-XXXX` pattern (keep leading 3 digits, mask next 3, mask last 4 partially per spec example).
-- National ID: `/\b\d{13}\b/g` → fully masked, e.g. `X-XXXX-XXXXX-XX-X`.
+- Thai mobile numbers starting 06, 08 or 09, written `0812345678`, `081-234-5678`, `081 234 5678`, in Thai numerals, or as `+66 81 234 5678` → `081-XXX-XXXX` (the first three digits are kept). Nine-digit landline numbers are office numbers and are not masked.
+- National ID: 13 digits, plain or written `1-2345-67890-12-3` → `X-XXXX-XXXXX-XX-X`.
+- Patterns use digit look-arounds instead of `\b`, so surrounding Thai letters do not block a match and longer digit strings (such as budgets) are not cut.
 
 ### 5. Reference Loader (`src/lib/reference/loader.ts`)
 
 ```typescript
-export function loadCorridor(canonicalRoadId: string): { landmarksChainKm: LandmarkKm[]; existingProjects: ExistingProject[] } | null;
-export function loadWarrantyRoads(): WarrantyRow[];
-export function loadDistrictRoads(district: string): DistrictRoadRow[];
-export function loadRepairCosts(): { asphaltPerSqm: 650; concretePerSqm: 1200; trafficManagementPerKm: 150000 };
+export interface LoadResult<T> { data: T; missingFiles: string[]; warnings: string[] }
+
+export function loadCorridors(dir?): LoadResult<CorridorRecord[]>;
+export function loadCorridor(canonicalRoadId: string, dir?): LoadResult<CorridorRecord | null>;
+export function loadWarrantyRegistry(dir?): LoadResult<WarrantyRegistryRow[]>;       // 01-bma-road-under-warranty.csv
+export function loadRegisteredRoads(dir?): LoadResult<RegisteredRoadRecord[]>;      // 04 (สนย. main roads) + 05 (สนข. soi)
+export function loadDistrictNames(dir?): LoadResult<string[]>;                      // bkk-50-districts.json
+export function loadRepairCosts(): ReferenceCosts;                                  // 650 / 1,200 / 150,000 THB and 2.5 m trench width
+export function retrieveReference(query: { canonicalRoadId: string | null; district: string | null }, dir?): Stage2Result;
 ```
 
-Reads only from `src/data/reference/` (copied from `plan-A-roadwork-conflict/reference-data/`: `bkk-road-corridors.json`, `01-bma-road-under-warranty.csv`, `05-bma-district-registered-roads-2026-11.csv`, `bkk-50-districts.json`). Every function wraps file I/O in try/catch and returns an empty array/`null` on error instead of throwing, so Stage 2 never crashes the pipeline.
+Reads only from `src/data/reference/`. Every function wraps file I/O in try/catch and returns empty data plus the file name in `missingFiles` on error instead of throwing, so Stage 2 never crashes the pipeline. Parsed files are cached and re-read when the file changes.
+
+Facts about the real data files that the loader handles:
+- Corridor works use `roadSide` values `ODD_SOI_SIDE` and `BOTH_SIDES`; the loader maps them to the contract values `ODD`, `EVEN`, `BOTH_SIDES`, `CENTRAL`. A work with an unknown side, a missing or reversed km range is skipped and reported in `warnings`.
+- Planned works carry `startMonth` and `endMonth` (YYYY-MM). Warranty works carry `completedMonth` and `warrantyExpiresMonth`. These are copied to `ExistingProject`.
+- `warrantyRecordsMatched` is the corridor works whose status is `COMPLETED_UNDER_WARRANTY` (they have km positions). The warranty CSV rows have no km position, so they are returned separately as `warrantyRegistryRows`, as evidence for the AI prompt and the trace.
+- The warranty CSV has quoted line breaks in headers and cells, and dates such as `28 ต.ค. 67`, `23. ธ.ค. 67` and `24 Oct 67` with two-digit Buddhist Era years. `src/lib/reference/csv.ts` and `thaiDate.ts` read these into YYYY-MM.
+- Road names in the registries do not always match the standard name: Rama 9 appears as `พระราม 9`, not `พระรามที่ 9`. Matching uses the standard name plus all aliases, with whitespace removed and Thai numerals converted, against the road-name column only.
+- Registered roads are filtered by district (the extracted district, or the districts of the corridor when none was given) and capped at 40 rows for the prompt; `registeredRoadsTotal` keeps the full count.
+- A road that is not in the corridor file gives empty landmarks, projects and registry rows. Nothing is substituted.
 
 ### 6. Case Store (`src/lib/db/caseStore.ts`)
 

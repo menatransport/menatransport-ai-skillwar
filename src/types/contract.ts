@@ -65,6 +65,8 @@ export interface ProjectPeriod {
 export interface Stage1Result {
   isRelevant: boolean;
   roadLocation: RoadLocation;
+  /** District (เขต) named in the document, without the word "เขต". Null if not stated. */
+  district: string | null;
   /** 0-100 */
   extractionConfidence: number;
   agency: string;
@@ -96,6 +98,10 @@ export interface ExistingProject {
   kmEnd: number;
   roadSide: ProjectRoadSide;
   status: string;
+  /** Format YYYY-MM (Gregorian). Planned or active works. */
+  startMonth?: string;
+  /** Format YYYY-MM (Gregorian). Planned or active works. */
+  endMonth?: string;
   /** Format YYYY-MM (Gregorian). */
   completedMonth?: string;
   /** Format YYYY-MM (Gregorian). */
@@ -107,6 +113,36 @@ export interface ReferenceCosts {
   asphaltPerSqm: number;
   concretePerSqm: number;
   trafficManagementPerKm: number;
+  /** Average excavation width used in the savings formula. */
+  trenchWidthMeters: number;
+}
+
+/** One row of 01-bma-road-under-warranty.csv. Has no kilometer position. */
+export interface WarrantyRegistryRow {
+  roadName: string;
+  projectName: string;
+  start: string;
+  end: string;
+  district: string;
+  lengthMeters: number | null;
+  /** YYYY-MM (Gregorian). Null when the date could not be read. */
+  finishedMonth: string | null;
+  warrantyStartMonth: string | null;
+  warrantyEndMonth: string | null;
+}
+
+/** One row of the registered-road CSVs (04 main roads by สนย., 05 soi by district offices). */
+export interface RegisteredRoadRecord {
+  roadType: string;
+  name: string;
+  from: string;
+  to: string;
+  widthText: string;
+  lengthKm: number | null;
+  district: string;
+  registeredOn: string;
+  /** Owning BMA body, e.g. สนย. or สนข. */
+  ownerAgency: string;
 }
 
 export interface Stage2Result {
@@ -114,8 +150,16 @@ export interface Stage2Result {
   existingProjects: ExistingProject[];
   warrantyRecordsMatched: ExistingProject[];
   referenceCosts: ReferenceCosts;
+  /** Rows of the warranty-road CSV that match the road and district. */
+  warrantyRegistryRows: WarrantyRegistryRow[];
+  /** Registered roads and soi that match the road and district (capped for the AI prompt). */
+  registeredRoads: RegisteredRoadRecord[];
+  /** Number of matching registered roads before the cap. */
+  registeredRoadsTotal: number;
   /** File names that were missing or unreadable. Empty when everything loaded. */
   missingReferenceFiles: string[];
+  /** Thai notes about skipped or unreadable records, for the pipeline trace. */
+  warnings: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -164,7 +208,8 @@ export interface AnalysisResult {
   roadLocation: RoadLocation;
   extractionConfidence: number;
   agency: string;
-  agencyGroup: AgencyGroup;
+  /** Null when the document is not relevant and no agency could be identified. */
+  agencyGroup: AgencyGroup | null;
   conflictScore: number;
   conflictLevel: ConflictLevel;
   conflicts: ConflictEntry[];

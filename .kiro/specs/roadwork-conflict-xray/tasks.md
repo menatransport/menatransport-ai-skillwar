@@ -31,8 +31,8 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - _Requirements: 5.6, 5.7_
 
 - [ ] 2. Reference loader
-  - [ ] 2.1 Implement `src/lib/reference/loader.ts`
-    - Implement `loadCorridor`, `loadWarrantyRoads`, `loadDistrictRoads`, `loadRepairCosts` (650 / 1,200 / 150,000)
+  - [x] 2.1 Implement `src/lib/reference/loader.ts`
+    - Implement `loadCorridor(s)`, `loadWarrantyRegistry`, `loadRegisteredRoads`, `loadDistrictNames`, `loadRepairCosts` (650 / 1,200 / 150,000) and `retrieveReference` (builds the Stage 2 result), plus `csv.ts` and `thaiDate.ts` helpers
     - Wrap all file I/O in try/catch, return empty results on failure, never fabricate landmarks
     - _Requirements: 6.1, 6.2, 6.3, 6.5, 6.6, 6.7, 6.9_
 
@@ -47,7 +47,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - _Requirements: 6.3, 6.7_
 
 - [ ] 3. Guardrails and PDPA masking
-  - [ ] 3.1 Implement `src/lib/ai/guardrails.ts`
+  - [x] 3.1 Implement `src/lib/ai/guardrails.ts`
     - Implement `maskPdpa` (Thai mobile and 13-digit national ID, idempotent)
     - Implement `applyGuardrails`: clamp score, floor savings, record corrections in trace, confidence/location override to NEEDS_CLARIFICATION, band-to-level enforcement, drop order text for NEEDS_CLARIFICATION and NORMAL, add Thai clarification request, mask all string fields
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 7.14, 10.5_
@@ -80,7 +80,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Schema mismatch returns `ok: false`
     - _Requirements: 11.5, 12.1, 12.2, 5.12_
 
-  - [ ] 4.3 Implement local OCR client in `src/lib/ai/ocr.ts`
+  - [x] 4.3 Implement local OCR client in `src/lib/ai/ocr.ts`
     - `tryLocalOpenThaiOcr(file)` posts `{ fileBase64, mimeType, maxPages: 3 }` to `${OCR_SERVICE_URL}/ocr` (default `http://127.0.0.1:8080`) with an 8-second timeout
     - Return `{ status: "ok", text, confidencePct, durationMs, engine, pagesRead, totalPages }` where `text` is built from `pages[].textNormalizedDigits`: drop blank pages, put a `[หน้า N]` marker before each page, do not use the service's page-separator string
     - Return `{ status: "no_text", durationMs }` when every page is blank
@@ -93,7 +93,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
     - Blank-only response returns `no_text`; refused connection, timeout, HTTP 500 and invalid JSON return `unavailable`
     - _Requirements: 5.6, 5.7, 5.10, 5.14_
 
-  - [ ] 4.5 Implement relevance guard in `src/lib/ai/relevanceGuard.ts`
+  - [x] 4.5 Implement relevance guard in `src/lib/ai/relevanceGuard.ts`
     - Export `ROADWORK_KEYWORDS` (Thai roads, work types, agencies, official-document terms) and `assessRelevance({ text, source, ocrConfidencePct })`
     - Match against the text with all whitespace removed; return `verdict`, `matchedKeywords`, and a Thai `messageTh` for rejections
     - Verdicts: `PROCEED` (at least one keyword), `REJECT_NOT_ROADWORK` (no keyword and pasted text, or OCR confidence 50 or higher), `FALLBACK_TO_MULTIMODAL` (no keyword and OCR confidence below 50)
