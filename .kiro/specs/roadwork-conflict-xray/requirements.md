@@ -17,6 +17,8 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 - **Stage_3_Analyzer**: The `analyzeConflictAndSynthesizeOrder` stage (AI call #2).
 - **Stage_4_Guardrail**: The `applyPostProcessGuardrails` stage (validation and safety).
 - **AI_Client**: The provider adapter in `src/lib/ai/client.ts`.
+- **OCR_Service**: The local OpenThai 2.2 CPU OCR HTTP service (`POST /ocr`, default `http://127.0.0.1:8080`) that reads Thai text from PDF and image files. It is optional at run time.
+- **Relevance_Pre_Check**: A deterministic check in Stage 1 that runs on the text read from the document (OCR text or pasted text) before the AI_Client is called. It counts distinct Thai roadwork and official-request keywords and decides whether to proceed, reject, or fall back to multimodal input.
 - **Reference_Loader**: The module that reads static reference files from `src/data/reference/`.
 - **Reference_Data**: Static files in `src/data/reference/`: the warranty-road CSV, the district registered-road CSV, `bkk-50-districts.json`, and `bkk-road-corridors.json`.
 - **Case_Store**: The persistence module in `src/lib/db/` that saves analyzed cases to `data/runtime-cases.json`.
@@ -71,6 +73,7 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 3. WHEN an analysis finishes, THE X-Ray_System SHALL return a Pipeline_Trace containing one record for each of the four stages, including stages with status skipped.
 4. WHEN an analysis completes successfully, THE X-Ray_System SHALL navigate the user to the Command_View showing that analysis.
 5. WHILE an analysis is running, THE Intake_View SHALL disable the submit control.
+6. WHEN the analysis result has `isRelevant` false, THE Intake_View SHALL stay on the Intake_View, SHALL display the Thai not-relevant message as an alert, SHALL show the final status of the four stages, and SHALL remain usable for another submission.
 
 ### Requirement 4: Four-Stage Pipeline Structure
 
@@ -79,7 +82,7 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 #### Acceptance Criteria
 
 1. THE Orchestrator SHALL execute Stage_1_Extractor, Stage_2_Retriever, Stage_3_Analyzer, and Stage_4_Guardrail in that order.
-2. THE Orchestrator SHALL invoke the AI_Client exactly once in Stage_1_Extractor and exactly once in Stage_3_Analyzer, and SHALL NOT invoke the AI_Client in Stage_2_Retriever or Stage_4_Guardrail.
+2. THE Orchestrator SHALL invoke the AI_Client exactly once in Stage_1_Extractor (zero times when the Relevance_Pre_Check rejects the document) and exactly once in Stage_3_Analyzer (when Stage 3 runs), and SHALL NOT invoke the AI_Client in Stage_2_Retriever or Stage_4_Guardrail.
 3. THE X-Ray_System SHALL define all request, response, and pipeline data interfaces in Contract_Types and SHALL import them from that file in every API route and UI component.
 4. WHEN a stage completes, THE Orchestrator SHALL append a record with the stage name, status, and duration in milliseconds to the Pipeline_Trace.
 
@@ -94,8 +97,20 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 3. THE Stage_1_Extractor SHALL return `isRelevant`, the Road_Location, the Extraction_Confidence, the project agency, the project period, and the budget.
 4. THE Stage_1_Extractor SHALL map the project agency to one of the seven agency groups defined in `domain-rules.md` section 1.
 5. IF `isRelevant` is false, THEN THE Orchestrator SHALL stop the pipeline, mark Stages 2 to 4 as skipped, and return a polite Thai message stating that the document is not a construction or utility plan.
-6. WHERE the Plan_Document is an image or PDF, THE Stage_1_Extractor SHALL pass the file to the AI_Client as multimodal input.
-7. IF the AI_Client returns output that does not match the Stage 1 schema, THEN THE Stage_1_Extractor SHALL report a failed stage with a Thai error message.
+6. WHERE the Plan_Document is an image or PDF, THE Stage_1_Extractor SHALL first send the file to the OCR_Service and, when the OCR_Service returns non-empty text, SHALL pass that text (with Thai numerals converted to Arabic numerals) to the AI_Client instead of the file.
+7. IF the OCR_Service is unreachable, does not answer within 8 seconds, or returns an error or an invalid response, THEN THE Stage_1_Extractor SHALL pass the file to the AI_Client as multimodal input and SHALL NOT fail the stage because of the OCR_Service.
+8. WHEN Stage 1 processes an image or PDF, THE Stage_1_Extractor SHALL record in the Pipeline_Trace message which path was used (OCR_Service or multimodal fallback) and, for the OCR_Service path, the OCR duration, average confidence, and the number of pages read out of the total pages in the document.
+9. THE Stage_1_Extractor SHALL invoke the AI_Client exactly once regardless of which path was used, except when the Relevance_Pre_Check rejects the document, in which case it SHALL NOT invoke the AI_Client.
+10. WHEN the OCR_Service path is used, THE Stage_1_Extractor SHALL pass the AI_Client the OCR text organized by page with a page marker before each page, with Thai numerals converted to Arabic numerals and no page-separator noise from the OCR_Service.
+11. WHEN the OCR_Service read fewer pages than the document contains, THE Stage_1_Extractor SHALL state that fact in the Pipeline_Trace message.
+12. IF the AI_Client returns output that does not match the Stage 1 schema, THEN THE Stage_1_Extractor SHALL report a failed stage with a Thai error message.
+13. WHEN Stage 1 has document text (text read by the OCR_Service, or pasted text), THE Stage_1_Extractor SHALL run the Relevance_Pre_Check before calling the AI_Client. The check SHALL count the distinct roadwork and official-request keywords (for example road, soi, sidewalk, excavation, pipe, utility agency, project, budget, announcement) found in the text, ignoring whitespace so that OCR spacing does not hide matches.
+14. IF the OCR_Service answers successfully but finds no text in the file, THEN THE Stage_1_Extractor SHALL NOT call the AI_Client and SHALL reject the document with a Thai message that no readable text was found and a clearer file is needed.
+15. IF the text contains no keyword and either the text was pasted or the OCR average confidence is 50 percent or higher, THEN THE Stage_1_Extractor SHALL NOT call the AI_Client and SHALL reject the document with a Thai message that it is not a construction, road, or utility plan.
+16. IF the text came from the OCR_Service with an average confidence below 50 percent and contains no keyword, THEN THE Stage_1_Extractor SHALL NOT reject the document and SHALL pass the file to the AI_Client as multimodal input so that the AI_Client decides `isRelevant`.
+17. IF the text contains at least one keyword, THEN THE Relevance_Pre_Check SHALL NOT reject the document, and `isRelevant` SHALL be decided by the AI_Client as in criterion 5.
+18. WHEN the Relevance_Pre_Check rejects a document, THE Orchestrator SHALL record Stage 1 as completed with a trace message that names the reason and states that the AI_Client was not called, SHALL mark Stages 2 to 4 as skipped, and SHALL return a result with `isRelevant` false and the Thai message.
+19. THE Stage_1_Extractor SHALL remove control characters from the document text and SHALL limit the text sent to the AI_Client to 20,000 characters, and SHALL state in the Pipeline_Trace message when the text was shortened.
 
 ### Requirement 6: Stage 2 Deterministic Retrieval
 
@@ -239,3 +254,17 @@ The MVP has two views, no login, and no precomputed outcome data. All reference 
 1. THE Intake_View and THE Command_View SHALL display all labels, statuses, messages, and generated letters in Thai.
 2. WHEN a stage returns text for display, THE X-Ray_System SHALL show Thai text for user-facing fields.
 3. THE X-Ray_System SHALL display Thai numerals and Arabic numerals in the source text unchanged in the Plan_Document preview.
+
+### Requirement 16: Demo Readiness and Service Health
+
+**User Story:** As a presenter, I want to know before going on stage that every service is ready and to run the demo in the most stable mode, so that nothing fails in front of the audience.
+
+#### Acceptance Criteria
+
+1. THE X-Ray_System SHALL provide `GET /api/health` that returns, as JSON, whether the OCR_Service is reachable (checked with a 1.5-second timeout), whether the selected AI provider is fully configured together with the names of any missing environment variables, and the names of any missing Reference_Data files.
+2. THE `GET /api/health` response SHALL NOT contain credential values and SHALL NOT return a stack trace when a check fails.
+3. THE Intake_View SHALL show a Thai status indicator built from the health response: OCR ready, or OCR unavailable (files are then read by the AI and may take longer), and AI configured or not configured.
+4. THE X-Ray_System SHALL provide an `npm run preflight` script that performs the same checks from the terminal, exits with a non-zero code when the AI configuration or a Reference_Data file is missing, and reports an unreachable OCR_Service as a warning only.
+5. IF an analysis fails, THEN THE Intake_View SHALL keep the user's text and selected file and SHALL offer a retry control.
+6. THE project README SHALL contain a demo runbook: start the OCR_Service on port 8080, run the app in production mode (`npm run build`, then `npm run start`) on port 3000, run `npm run preflight`, run each demo sample and demo file once before presenting to warm the OCR model and the AI connection, and keep a mobile hotspot as a network backup.
+7. THE repository SHALL include four demo files in `demo-files/` (three PDF plan documents and one irrelevant image) for demonstrating the OCR path and the relevance guard with real analysis, and SHALL store no precomputed result for them.
