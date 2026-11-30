@@ -7,7 +7,7 @@ Implementation language: TypeScript (Next.js App Router, Tailwind CSS), matching
 ## Tasks
 
 - [ ] 1. Project setup and shared contracts
-  - [ ] 1.1 Create contract types in `src/types/contract.ts`
+  - [x] 1.1 Create contract types in `src/types/contract.ts`
     - Define all types and interfaces from the design (ConflictLevel, StageName, AgencyGroup, RoadLocation, Stage1Result, Stage2Result, Stage3Result, PipelineTraceRecord, AnalysisResult with optional `extensions`, AnalyzeApiResponse, ApiErrorResponse, CaseRecord)
     - _Requirements: 4.3, 14.2_
 
