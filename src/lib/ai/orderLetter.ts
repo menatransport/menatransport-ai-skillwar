@@ -55,5 +55,7 @@ export function fillOrderLetter(body: string | null | undefined, facts: LetterFa
     if (missing.includes("savings")) lines.push(`- งบซ่อมผิวจราจรที่คาดว่าประหยัดได้: ${values.savings}`);
     text = `${text}${text ? "\n\n" : ""}ข้อมูลประกอบการพิจารณา\n${lines.join("\n")}`;
   }
+  // The tokens already carry their units. If the AI wrote the unit again after a token, keep one.
+  text = text.replace(/(เมตร)(\s*เมตร)+/g, "$1").replace(/(บาท)(\s*บาท)+/g, "$1");
   return `${text}\n\n${LETTER_FOOTER_TH}`;
 }
