@@ -1,4 +1,4 @@
-// @ts-nocheck -- reference copy from bkk-roadwork-xray-map (colours/widths only), not compiled into the app
+// reference copy from bkk-roadwork-xray-map (colours/widths only), not compiled into the app
 import type {
   ExpressionSpecification,
   FilterSpecification,
